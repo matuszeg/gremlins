@@ -20,12 +20,16 @@ package memlimit
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -133,47 +137,127 @@ func init() {
 	if !ok || len(os.Args) == 0 || os.Args[0] != helperName {
 		return
 	}
-	var err error
 	if len(os.Args) < 3 {
-		err = fmt.Errorf("memory limit: helper started with %d arguments, want a program and its argv", len(os.Args)-1)
-	} else {
-		err = execLimited(raw, os.Args[1], os.Args[2:])
+		die(fmt.Errorf("memory limit: helper started with %d arguments, want a program and its argv", len(os.Args)-1))
 	}
+	p, err := prepare(raw, os.Args[1], os.Args[2:], withoutLimit(os.Environ()))
+	if err != nil {
+		die(err)
+	}
+	restoreFileLimit()
+	quiesce()
+	capped, errno := p.exec()
+	if !capped {
+		die(fmt.Errorf("memory limit: %w", errno))
+	}
+	p.report(unix.Stderr, errno)
+	kill()
+}
+
+// die reports err, which the helper met before it capped itself, and kills
+// the helper.
+func die(err error) {
 	fmt.Fprintf(os.Stderr, "gremlins: %v\n", err)
-	// The command never ran. Ending by a signal makes it read as a run that
-	// reached no verdict, which is what it is, rather than as an exit status
-	// a test could have chosen.
-	_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	kill()
+}
+
+// kill ends the helper by SIGKILL. The command never ran. Ending by a signal
+// makes it read as a run that reached no verdict, which is what it is,
+// rather than as an exit status a test could have chosen. It allocates
+// nothing, so that the helper can call it under the cap.
+func kill() {
+	unix.RawSyscall(unix.SYS_KILL, uintptr(unix.Getpid()), uintptr(unix.SIGKILL), 0)
 	os.Exit(1) // not reached: SIGKILL is delivered before kill returns
 }
 
-// execLimited caps the running process's address space at raw bytes, never
-// above the hard limit it already has, and executes path with args in its
-// place. It returns only on failure.
+// plan is everything the helper needs from the moment it caps its address
+// space until it executes the command, built before the cap.
 //
-// What it can build before the cap it builds before: the process has already
-// reserved what its runtime reserves for an unlimited process, and under a
-// tight cap any further mapping fails. Exec still converts its arguments to C
-// strings after the cap; that is not done by hand because Exec also restores
-// the RLIMIT_NOFILE the Go runtime raised, which the command must not
-// inherit.
-func execLimited(raw, path string, args []string) error {
+// Once the cap is set, the helper's own Go runtime must not map another
+// byte. The helper was started without a cap, so its runtime has already
+// reserved the address space it reserves for an unlimited process, which can
+// be as much as a test binary's cap or more: any mmap the runtime makes after
+// the cap can fail, and a failed mmap is a fatal "runtime: out of memory" or
+// "cannot allocate memory", exit status 2, which reads as a test's verdict.
+// A heap allocation that grows the heap, a span or a profiler bucket from
+// persistentalloc, and a thread another P starts while it looks for work can
+// each need one, at a moment no caller controls. So nothing between the cap
+// and the exec runs Go code: both are raw system calls on prepared memory,
+// the runtime is left nothing to do meanwhile (quiesce), and a failed exec is
+// reported with raw writes of prepared bytes.
+type plan struct {
+	limit  unix.Rlimit
+	path   *byte
+	argv   []*byte
+	envv   []*byte
+	prefix string // what the report of a failed exec starts with
+}
+
+// prepare builds the plan to execute path with args and env under a cap of
+// raw bytes, never above the hard limit the process already has.
+func prepare(raw, path string, args, env []string) (*plan, error) {
 	v, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil {
-		return fmt.Errorf("memory limit %q: %w", raw, err)
+		return nil, fmt.Errorf("memory limit %q: %w", raw, err)
 	}
-	env := withoutLimit(os.Environ())
 	var own unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_AS, &own); err != nil {
-		return fmt.Errorf("memory limit: %w", err)
+		return nil, fmt.Errorf("memory limit: %w", err)
 	}
 	v = min(v, own.Max)
-	if err := unix.Setrlimit(unix.RLIMIT_AS, &unix.Rlimit{Cur: v, Max: v}); err != nil {
-		return fmt.Errorf("memory limit: %w", err)
+	p := &plan{limit: unix.Rlimit{Cur: v, Max: v}, prefix: "gremlins: memory limit: exec " + path + ": "}
+	if p.path, err = syscall.BytePtrFromString(path); err == nil {
+		if p.argv, err = syscall.SlicePtrFromStrings(args); err == nil {
+			p.envv, err = syscall.SlicePtrFromStrings(env)
+		}
 	}
-	if err := unix.Exec(path, args, env); err != nil {
-		return fmt.Errorf("memory limit: exec %s: %w", path, err)
+	if err != nil {
+		return nil, fmt.Errorf("memory limit: exec %s: %w", path, err)
 	}
 
-	return nil
+	return p, nil
+}
+
+// exec caps the running process's address space and executes the plan's
+// command in its place. It returns only on failure: whether the cap was set,
+// and the error of the call that failed. It allocates nothing.
+func (p *plan) exec() (bool, syscall.Errno) {
+	_, _, errno := unix.RawSyscall6(unix.SYS_PRLIMIT64, 0, unix.RLIMIT_AS, uintptr(unsafe.Pointer(&p.limit)), 0, 0, 0) //nolint:gosec // G103: the call reads prepared memory
+	if errno != 0 {
+		return false, errno
+	}
+	_, _, errno = unix.RawSyscall(unix.SYS_EXECVE,
+		uintptr(unsafe.Pointer(p.path)),     //nolint:gosec // G103: the call reads prepared memory
+		uintptr(unsafe.Pointer(&p.argv[0])), //nolint:gosec // G103: the call reads prepared memory
+		uintptr(unsafe.Pointer(&p.envv[0]))) //nolint:gosec // G103: the call reads prepared memory
+
+	return true, errno
+}
+
+// report writes to fd that the plan's command could not be executed, and
+// why. It allocates nothing: an Errno's text is a constant for every errno
+// Linux defines, which are the only ones execve returns.
+func (p *plan) report(fd int, errno syscall.Errno) {
+	for _, s := range []string{p.prefix, errno.Error(), "\n"} {
+		unix.RawSyscall(unix.SYS_WRITE, uintptr(fd), uintptr(unsafe.Pointer(unsafe.StringData(s))), uintptr(len(s))) //nolint:gosec // G103: the call reads prepared memory
+	}
+}
+
+// restoreFileLimit puts back the RLIMIT_NOFILE the helper started with,
+// which the Go runtime raised at start-up and which the command must not
+// inherit. Only syscall.Exec knows that limit, and it restores it before it
+// calls execve, so an exec that cannot succeed restores it and returns.
+func restoreFileLimit() {
+	_ = syscall.Exec("", nil, nil)
+}
+
+// quiesce leaves the helper's runtime nothing to do while it holds its only
+// P: no GC cycle running or due, no other P for a goroutine to run on or a
+// thread to be started for, and a fresh time slice, so that nothing is
+// preempted between the cap and the exec.
+func quiesce() {
+	debug.SetGCPercent(-1) // waits for a cycle under way to finish
+	debug.SetMemoryLimit(math.MaxInt64)
+	runtime.GOMAXPROCS(1)
+	runtime.Gosched()
 }

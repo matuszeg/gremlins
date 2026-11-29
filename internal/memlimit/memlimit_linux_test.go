@@ -46,7 +46,29 @@ func TestMain(m *testing.M) {
 	if os.Getenv(childGuard) != "" {
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(run(m))
+}
+
+// scriptDir holds prog, a script that prints its soft address-space limit.
+var scriptDir string
+
+// run writes the scripts these tests execute before any test starts, and
+// runs the tests. A script written by a test races every other test's fork:
+// a child forked while the script is open for writing holds it open until
+// it executes, and an exec of the script in that time fails with ETXTBSY,
+// "text file busy". Before m.Run nothing forks.
+func run(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "memlimit-test-")
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.WriteFile(filepath.Join(dir, "prog"), []byte("#!/bin/sh\nulimit -v\n"), 0o700); err != nil { //nolint:gosec // G306: it must be executable
+		panic(err)
+	}
+	scriptDir = dir
+
+	return m.Run()
 }
 
 // childTimeout bounds every process these tests start.
@@ -166,23 +188,14 @@ func TestWrapKeepsPWDOfANilEnv(t *testing.T) {
 // A command with no Args runs with Path as argv[0], as Start runs it.
 func TestWrapCommandWithoutArgs(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	out := filepath.Join(dir, "out")
-	prog := filepath.Join(dir, "prog")
-	if err := os.WriteFile(prog, []byte("#!/bin/sh\nulimit -v > "+out+"\n"), 0o700); err != nil { //nolint:gosec // G306: it must be executable
-		t.Fatal(err)
-	}
-	cmd := command(t, prog)
+	cmd := command(t, filepath.Join(scriptDir, "prog"))
 	cmd.Args = nil
 	memlimit.Wrap(cmd, 1<<30)
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, b)
-	}
-	got, err := os.ReadFile(out) //nolint:gosec // G304: test code reading its script's output
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: %s", err, out)
 	}
-	if want := strconv.Itoa(1 << 20); strings.TrimSpace(string(got)) != want {
+	if got, want := strings.TrimSpace(string(out)), strconv.Itoa(1<<20); got != want {
 		t.Errorf("ulimit -v = %s, want %s", got, want)
 	}
 }
@@ -242,12 +255,8 @@ func TestWrapLeavesAnUnstartableCommandAlone(t *testing.T) {
 // it.
 func TestWrapRelativeToDir(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "prog"), []byte("#!/bin/sh\nulimit -v\n"), 0o700); err != nil { //nolint:gosec // G306: it must be executable
-		t.Fatal(err)
-	}
 	cmd := command(t, "sh")
-	cmd.Path, cmd.Args, cmd.Err, cmd.Dir = "./prog", []string{"./prog"}, nil, dir
+	cmd.Path, cmd.Args, cmd.Err, cmd.Dir = "./prog", []string{"./prog"}, nil, scriptDir
 	memlimit.Wrap(cmd, 1<<30)
 	out, err := cmd.Output()
 	if err != nil {
@@ -289,6 +298,9 @@ func TestWrapNeverRaises(t *testing.T) {
 
 // A helper that cannot execute the command dies by a signal, which reads as
 // a run that reached no verdict, never as an exit status a test chose.
+//
+// The script is written while other tests fork, but never executed, so no
+// child holding it open can make its exec fail with ETXTBSY.
 func TestHelperThatCannotExecIsSignalled(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -312,5 +324,33 @@ func TestHelperThatCannotExecIsSignalled(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "exec "+prog) {
 		t.Errorf("helper did not say what it could not execute: %q", out)
+	}
+}
+
+// The command gets the RLIMIT_NOFILE the helper started with, as an
+// unwrapped command gets the caller's, not the one the helper's Go runtime
+// raised it to.
+func TestWrapKeepsTheFileLimit(t *testing.T) {
+	t.Parallel()
+	cmd := command(t, "sh", "-c", "ulimit -S -n")
+	memlimit.Wrap(cmd, 1<<30)
+	testBin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("needs bash for exec -a")
+	}
+	// The helper starts with a soft limit of 512 open files, which its
+	// runtime raises to the hard limit.
+	inner := command(t, bash, append([]string{"-c", `ulimit -S -n 512 && exec -a "$0" "$@"`, cmd.Args[0], testBin}, cmd.Args[1:]...)...)
+	inner.Env = cmd.Env
+	out, err := inner.Output()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "512" {
+		t.Errorf("soft ulimit -n = %s, want the helper's 512", got)
 	}
 }
