@@ -35,7 +35,7 @@ func Inc(x int) int {
 func Neg(x int) int { return -x }
 
 // Diff is covered, but its operator is suppressed: its mutants are skipped.
-func Diff(a, b int) int { return a - b } //nomutant
+func Diff(a, b int) int { return a - b } //nomutant:all
 
 // Unused is called by no test: its mutant is not covered.
 func Unused(a, b int) int { return a * b }

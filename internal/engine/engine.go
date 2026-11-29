@@ -180,6 +180,7 @@ func (mu *Engine) runOnFile(fileName string) {
 	src, err := mu.fs.Open(fileName)
 	if err != nil {
 		log.Errorf("could not open %s, skipping: %v\n", fileName, err)
+
 		return
 	}
 	defer func() { _ = src.Close() }()
@@ -191,9 +192,11 @@ func (mu *Engine) runOnFile(fileName string) {
 		// (recoverable syntax errors); a nil file means the source was too
 		// corrupted for go/ast to produce anything. Surface it and skip.
 		log.Errorf("could not parse %s, skipping: %v\n", fileName, err)
+
 		return
 	}
 
+	cases := evaluatedCases(set, file, mu.codeData.Cov, mu.module.CallingDir)
 	directives := buildDirectiveIndex(set, file)
 
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -201,13 +204,13 @@ func (mu *Engine) runOnFile(fileName string) {
 		if !ok {
 			return true
 		}
-		mu.findMutations(fileName, set, file, n, directives)
+		mu.findMutations(fileName, set, file, n, cases, directives)
 
 		return true
 	})
 }
 
-func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.File, node *NodeToken, directives *directiveIndex) {
+func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.File, node *NodeToken, cases []caseSpan, directives *directiveIndex) {
 	mutantTypes, ok := MutantTypesFor(node)
 	if !ok {
 		return
@@ -238,7 +241,7 @@ func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.F
 		if directives.isSuppressed(pos, mutantType) {
 			tm.SetStatus(mutator.Skipped)
 		} else {
-			tm.SetStatus(mu.mutationStatus(pos))
+			tm.SetStatus(mu.mutationStatus(pos, inCases(cases, node.TokPos)))
 		}
 
 		mu.mutantStream <- tm
@@ -281,10 +284,10 @@ func normalisePkgPath(pkg string) string {
 	return strings.ReplaceAll(pkg, sep, "/")
 }
 
-func (mu *Engine) mutationStatus(pos token.Position) mutator.Status {
+func (mu *Engine) mutationStatus(pos token.Position, evaluatedCase bool) mutator.Status {
 	var status mutator.Status
 
-	if mu.codeData.Cov.IsCovered(coverage.ProfilePosition(mu.module.CallingDir, pos)) {
+	if evaluatedCase || mu.codeData.Cov.IsCovered(coverage.ProfilePosition(mu.module.CallingDir, pos)) {
 		status = mutator.Runnable
 	}
 

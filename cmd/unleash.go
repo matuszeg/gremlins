@@ -17,8 +17,6 @@
 package cmd
 
 import (
-	"time"
-
 	"context"
 	"fmt"
 	"os"
@@ -29,6 +27,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MakeNowJust/heredoc"
 	"github.com/spf13/cobra"
@@ -124,6 +123,9 @@ func longExplainer() string {
 
 func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) error {
 	return func(_ *cobra.Command, args []string) error {
+		if _, err := configuration.GetDuration(configuration.UnleashTimeoutMinKey); err != nil {
+			return err
+		}
 		log.Infoln("Starting...")
 		path, _ := os.Getwd()
 		if len(args) > 0 {
@@ -188,7 +190,7 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 		log.Infof("--%s is not enforced on %s: test processes run without a memory limit\n", paramTestMemoryLimit, runtime.GOOS)
 	}
 
-	fDiff, err := diff.New(mod.CallingDir)
+	fDiff, err := diff.New(mod)
 	if err != nil {
 		return report.Results{}, err
 	}

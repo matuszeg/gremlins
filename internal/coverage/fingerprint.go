@@ -465,5 +465,5 @@ func hashOf(data []byte) string {
 // files. It mirrors removeModuleFromPath, which does the same translation from
 // the other direction, and is module-relative for the same reason.
 func (c *Coverage) profileFileName(importPath, base string) string {
-	return strings.ReplaceAll(importPath+"/"+base, c.mod.Name+"/", "")
+	return strings.TrimPrefix(importPath+"/"+base, c.mod.Name+"/")
 }

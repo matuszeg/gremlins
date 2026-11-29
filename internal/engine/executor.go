@@ -248,7 +248,8 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 	// Zero means unset, which leaves the previous behaviour exactly as
 	// it was.
 	timeout := baseTime * time.Duration(coefficient)
-	if floor := configuration.GetDuration(configuration.UnleashTimeoutMinKey); timeout < floor {
+	// runUnleash has already rejected a value it cannot read.
+	if floor, _ := configuration.GetDuration(configuration.UnleashTimeoutMinKey); timeout < floor {
 		timeout = floor
 	}
 
