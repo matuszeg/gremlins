@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -469,7 +470,9 @@ func checkKept(t *testing.T, dir string, runnable int) {
 	if !ok || !strings.HasPrefix(bin, dir) {
 		t.Fatalf("kept binaries %v, want parity/calc's under %s", idx.Binaries, dir)
 	}
-	if fi, err := os.Stat(bin); err != nil || fi.Mode()&0o100 == 0 {
+	// Windows keeps no executable bit: there, the binary existing is all a
+	// mode can say.
+	if fi, err := os.Stat(bin); err != nil || (runtime.GOOS != "windows" && fi.Mode()&0o100 == 0) {
 		t.Errorf("kept binary %s: %v, mode %v", bin, err, fi)
 	}
 	// calc.Twice's mutant selects parity/other alone, through --cross-package.

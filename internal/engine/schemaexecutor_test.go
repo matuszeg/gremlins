@@ -361,7 +361,11 @@ func testSchemaVerdicts(t *testing.T, fx schemaFixture) {
 			key: "Unused/ARITHMETIC_BASE",
 			set: map[string]any{
 				configuration.UnleashCrossPackageKey: true,
-				configuration.UnleashTimeoutMaxKey:   "2m",
+				// The floor as well as the ceiling: the leash is otherwise the
+				// coefficient's 5s, and a go run that builds the program cold
+				// can take longer than that on Windows.
+				configuration.UnleashTimeoutMinKey: "2m",
+				configuration.UnleashTimeoutMaxKey: "2m",
 			},
 			opts: []engine.ExecutorDealerOption{engine.WithDependents(dependentsStub{calcPkg: {gorunPkg}})},
 			want: mutator.Killed,

@@ -19,6 +19,7 @@ package engine_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -93,6 +94,11 @@ func runMutant(t *testing.T, fx goTestFixture) (mutator.Status, time.Duration) {
 	}
 
 	if fx.supervisor != "" {
+		if runtime.GOOS == "windows" {
+			// go test -exec starts the supervisor as a program, and Windows
+			// cannot start a shell script as one.
+			t.Skip("the supervisor is a /bin/sh script, as the Linux guard it models is")
+		}
 		// -exec is reached through GOFLAGS because the executor builds the
 		// `go test` argv itself, which is exactly how cerberus wires its guard
 		// in. GOFLAGS is space-separated with no quoting, so the path may not
