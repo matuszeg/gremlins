@@ -76,6 +76,9 @@ type goTestFixture struct {
 	// HOLDS rather than exiting, so that no exit status of its own can be read
 	// as a verdict.
 	supervisor string
+	// workDir, when set, is the dealer's WorkDir, which the executor hands
+	// the go command as GOTMPDIR.
+	workDir string
 }
 
 // runMutant applies the fixture and returns the verdict the executor reached,
@@ -121,7 +124,7 @@ func runMutant(t *testing.T, fx goTestFixture) (mutator.Status, time.Duration) {
 	viperSet(settings)
 	defer viperReset()
 
-	wdDealer := &dealerStub{fnGet: func(string) (string, error) { return dir, nil }}
+	wdDealer := &dealerStub{fnGet: func(string) (string, error) { return dir, nil }, workDir: fx.workDir}
 	mod := gomodule.GoModule{Name: "gremlinsverdict", Root: dir, CallingDir: "."}
 	mjd := engine.NewExecutorDealer(mod, wdDealer, baselineElapsed)
 
@@ -220,6 +223,80 @@ import "testing"
 func TestBroken(t *testing.T) { _ = Broken() }
 `
 
+const panickingTest = `package verdict
+
+import "testing"
+
+func TestPanics(t *testing.T) {
+	if Answer() == 42 {
+		panic("the mutant was detected")
+	}
+}
+`
+
+// goroutinePanicTest panics off the test's goroutine, where the testing
+// package cannot print a "--- FAIL:" line for it: only the panic and go's
+// FAIL line for the package say that it failed.
+const goroutinePanicTest = `package verdict
+
+import "testing"
+
+func TestPanicsElsewhere(t *testing.T) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if Answer() == 42 {
+			panic("the mutant was detected")
+		}
+	}()
+	<-done
+}
+`
+
+// exitingTest ends its test binary from inside a test, without a word. go
+// test reports that as the package failing, as it does any test binary that
+// exits non-zero.
+const exitingTest = `package verdict
+
+import (
+	"os"
+	"testing"
+)
+
+func TestExits(t *testing.T) {
+	if Answer() == 42 {
+		os.Exit(1)
+	}
+}
+`
+
+// failingTestMain runs the tests, which pass, and then fails the binary.
+const failingTestMain = `package verdict
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	m.Run()
+	if Answer() == 42 {
+		os.Exit(1)
+	}
+}
+
+func TestPasses(t *testing.T) {}
+`
+
+// unloadableSource imports a package that does not exist, so go cannot load
+// the package at all and reports "[setup failed]" before building anything.
+const unloadableSource = `package verdict
+
+import "gremlinsverdict/missing"
+
+func Answer() int { return missing.Answer }
+`
+
 // TestVerdictsFromRealGoTest pins each of the four outcomes independently.
 // `go test` reports a failing test, a build failure and a test timeout all as
 // exit status 1 — only the test BINARY exits 2, and what gremlins spawns is
@@ -280,6 +357,72 @@ func TestVerdictsFromRealGoTest(t *testing.T) {
 				compileAllowance: generousCompileAllowance,
 			},
 			want: mutator.RunTimedOut,
+		},
+		{
+			// A panic in the test's own goroutine: "--- FAIL:" and the panic.
+			name: "a panicking test KILLS",
+			fx: goTestFixture{
+				sources:          map[string]string{"verdict.go": baseSource, "verdict_test.go": panickingTest},
+				runBound:         "60s",
+				compileAllowance: generousCompileAllowance,
+			},
+			want: mutator.Killed,
+		},
+		{
+			// No "--- FAIL:" line at all: the package's FAIL line is the evidence.
+			name: "a panic off the test goroutine KILLS",
+			fx: goTestFixture{
+				sources:          map[string]string{"verdict.go": baseSource, "verdict_test.go": goroutinePanicTest},
+				runBound:         "60s",
+				compileAllowance: generousCompileAllowance,
+			},
+			want: mutator.Killed,
+		},
+		{
+			// The test binary's own non-zero exit is a failure of the package,
+			// as go test reports it, whatever ended the binary.
+			name: "a test that exits 1 KILLS",
+			fx: goTestFixture{
+				sources:          map[string]string{"verdict.go": baseSource, "verdict_test.go": exitingTest},
+				runBound:         "60s",
+				compileAllowance: generousCompileAllowance,
+			},
+			want: mutator.Killed,
+		},
+		{
+			name: "a TestMain that exits 1 after the tests KILLS",
+			fx: goTestFixture{
+				sources:          map[string]string{"verdict.go": baseSource, "verdict_test.go": failingTestMain},
+				runBound:         "60s",
+				compileAllowance: generousCompileAllowance,
+			},
+			want: mutator.Killed,
+		},
+		{
+			// go exits 1 before it builds anything: "go: creating work dir".
+			// Nothing ran, so nothing was detected. This is how a broken
+			// GOTMPDIR on Windows once turned every verdict here into a kill.
+			name: "go failing before any test runs is ERRORED",
+			fx: goTestFixture{
+				sources:          map[string]string{"verdict.go": baseSource, "verdict_test.go": failingTest},
+				runBound:         "60s",
+				compileAllowance: generousCompileAllowance,
+				workDir:          filepath.Join(os.TempDir(), "gremlins-verdict-no-such-dir"),
+			},
+			want: mutator.Errored,
+		},
+		{
+			// "FAIL pkg [setup failed]" names the package on a FAIL line, but
+			// no test binary was built, let alone run. A mutant cannot cause
+			// it — gremlins never touches an import — so the run is broken,
+			// not the mutant.
+			name: "a package that cannot be loaded is ERRORED",
+			fx: goTestFixture{
+				sources:          map[string]string{"verdict.go": unloadableSource, "verdict_test.go": failingTest},
+				runBound:         "60s",
+				compileAllowance: generousCompileAllowance,
+			},
+			want: mutator.Errored,
 		},
 	}
 

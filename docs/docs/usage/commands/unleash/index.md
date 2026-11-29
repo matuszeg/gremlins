@@ -724,8 +724,16 @@ the default allowance in place.
     exits 2, and what Gremlins spawns is `go`. Gremlins therefore scans the
     child's output to tell the three apart, so a timed-out mutant is recorded
     `TIMED OUT` rather than credited as a detection, and a mutant that does not
-    compile is recorded `NOT VIABLE`. The output is scanned as it streams and
-    then discarded, so a mutant that prints without bound cannot exhaust memory.
+    compile is recorded `NOT VIABLE`. The `go` command also exits 1 when it
+    fails before or outside any test — a `GOTMPDIR` it cannot use, a module it
+    cannot download, a package it cannot load (`[setup failed]`), a test binary
+    it cannot start — so exit status 1 is `KILLED` only when the output carries
+    `go`'s own `FAIL <package> <elapsed>` line for a test binary that ran and
+    failed; otherwise the mutant is `ERRORED`. A test binary that exits non-zero
+    of its own accord, from `os.Exit(1)` in a test or a `TestMain` returning 1,
+    is a failing package to `go test`, and so a kill. The output is scanned as
+    it streams and then discarded, so a mutant that prints without bound cannot
+    exhaust memory.
 
 [//]: # (@formatter:off)
 !!! note "Result Consistency"

@@ -146,6 +146,14 @@ func TestMutatorTestExecution(t *testing.T) {
 			wantMutStatus: mutator.Killed,
 		},
 		{
+			// go exits 1 for this exactly as it does for a failing test, but no
+			// test ran, so nothing detected the mutant.
+			name:          "if go fails before any test runs then mutation is ERRORED",
+			testResult:    fakeExecCommandGoFailure,
+			mutantStatus:  mutator.Runnable,
+			wantMutStatus: mutator.Errored,
+		},
+		{
 			name:          "if build fails then mutation is BUILD FAILED",
 			testResult:    fakeExecCommandBuildFailure,
 			mutantStatus:  mutator.Runnable,
@@ -595,10 +603,23 @@ func TestCoverageProcessSuccess(_ *testing.T) {
 	os.Exit(0) // skipcq: RVV-A0003
 }
 
+// TestProcessTestsFailure prints what go test prints for a failing test, and
+// exits as go does: an exit 1 alone is no kill.
 func TestProcessTestsFailure(_ *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
+	fmt.Fprint(os.Stdout, "--- FAIL: TestX (0.00s)\n    x_test.go:9: boom\nFAIL\nFAIL\texample.com\t0.005s\nFAIL\n")
+	os.Exit(1) // skipcq: RVV-A0003
+}
+
+// TestProcessGoFailure is go failing before any test runs: exit 1, no test
+// binary.
+func TestProcessGoFailure(_ *testing.T) {
+	if os.Getenv("GO_TEST_PROCESS") != "1" {
+		return
+	}
+	fmt.Fprint(os.Stdout, "go: creating work dir: stat /nonexistent: no such file or directory\n")
 	os.Exit(1) // skipcq: RVV-A0003
 }
 
@@ -849,6 +870,13 @@ func fakeExecCommandWithHolder(got *commandHolder, fakeCmd func(ctx context.Cont
 
 func fakeExecCommandTestsFailure(ctx context.Context, command string, args ...string) *exec.Cmd {
 	cs := []string{"-test.run=TestProcessTestsFailure", "--", command}
+	cs = append(cs, args...)
+
+	return getCmd(ctx, cs)
+}
+
+func fakeExecCommandGoFailure(ctx context.Context, command string, args ...string) *exec.Cmd {
+	cs := []string{"-test.run=TestProcessGoFailure", "--", command}
 	cs = append(cs, args...)
 
 	return getCmd(ctx, cs)

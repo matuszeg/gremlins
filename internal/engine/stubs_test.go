@@ -83,6 +83,8 @@ func filenameFromFixture(fix string) string {
 type dealerStub struct {
 	t     *testing.T
 	fnGet func(idf string) (string, error)
+	// workDir, when set, is what WorkDir returns instead of os.TempDir().
+	workDir string
 }
 
 func newWdDealerStub(t *testing.T) *dealerStub {
@@ -100,8 +102,16 @@ func (d dealerStub) Get(idf string) (string, error) {
 func (dealerStub) Clean() {}
 
 // WorkDir is a directory that exists on every platform: it becomes GOTMPDIR
-// for the real go command, which refuses to run at all when it does not.
-func (dealerStub) WorkDir() string { return os.TempDir() }
+// for the real go command, which refuses to run at all when it does not. A
+// stub given a workDir returns that instead, which is how a case points
+// GOTMPDIR somewhere the go command cannot use.
+func (d dealerStub) WorkDir() string {
+	if d.workDir != "" {
+		return d.workDir
+	}
+
+	return os.TempDir()
+}
 
 type executorDealerStub struct {
 	gotMutants []mutator.Mutator
