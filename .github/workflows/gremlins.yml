@@ -18,4 +18,5 @@ jobs:
         uses: go-gremlins/gremlins-action@v1
         with:
           version: latest
-          args: --silent
+          # Not --silent: a failing self-check must say why.
+          args: ""
