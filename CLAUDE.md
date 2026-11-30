@@ -190,7 +190,7 @@ internal/
 
 ## Quality Standards
 
-- Go 1.21+ required
+- Go 1.27+ required
 - Comprehensive linter configuration (`.golangci.yml`) with 30+
   enabled rules
 - Test coverage tracked (Codecov integration)
@@ -201,8 +201,8 @@ internal/
 
 The Rulewright repos gate on mutation testing with a binary built from
 this fork, pinned by commit SHA. Upstream gremlins is not a fallback: it
-ignores `//nomutant`, has no `timeout-min`, and books an uncompilable
-mutant as KILLED.
+has no mutant schemata, test map or test selection, and books an
+uncompilable mutant as KILLED.
 
 - `main` tracks upstream `go-gremlins/gremlins`. `all-changes` is the
   integration branch and the only branch consumers pin. Fork PRs target
@@ -238,9 +238,9 @@ is stamped.
 
 ### Traps
 
-- `gofmt` rewrites a bare `//nomutant` doc comment to `// nomutant`,
-  which the directive parser ignores. Use the trailing-colon form,
-  `//nomutant:<types> reason`.
+- A bare `//nomutant` or `// nomutant` suppresses nothing (gofmt rewrites
+  the first into the second); Gremlins only logs a warning. Write
+  `//nomutant:all reason` or `//nomutant:<types> reason`.
 - The per-mutant timeout is `max(elapsed * coefficient, timeout-min)`,
   capped by `timeout-max`. A faster suite tightens it, so one mutant can
   TIME OUT on one machine and be KILLED on another.

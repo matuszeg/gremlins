@@ -181,6 +181,35 @@ func TestCoverageParsesOutput(t *testing.T) {
 	}
 }
 
+func TestCoverageParsesDirNamedAsModule(t *testing.T) {
+	mod := gomodule.GoModule{
+		Name:       "example",
+		CallingDir: "cmd/example",
+	}
+	cov := coverage.NewWithCmd(fakeExecCommandSuccess(nil), "testdata/module_dir", mod)
+	// Named from the module root (see TestCoverageParsesOutput): only the
+	// leading module name is stripped, so the "example" directory survives.
+	want := coverage.Profile{
+		"cmd/example/main.go": {
+			{
+				StartLine: 47,
+				StartCol:  2,
+				EndLine:   48,
+				EndCol:    16,
+			},
+		},
+	}
+
+	got, err := cov.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !cmp.Equal(got.Profile, want) {
+		t.Error(cmp.Diff(got.Profile, want))
+	}
+}
+
 func TestParseOutputFail(t *testing.T) {
 	mod := gomodule.GoModule{
 		Name:       "example.com",

@@ -196,13 +196,31 @@ func TestGatherGathersAPackageWhoseDurationsAreMissing(t *testing.T) {
 // scope measures, or KILLED mutants turn into spurious TIMED OUT ones. The
 // fake gather compiles each package and runs its suite once, serially, as
 // slowly as the map's own compile and runs take.
+//
+// Both sides are held to the work the gather does -- every package's compile
+// and every test's run -- rather than to each other. The two wall times differ
+// only by process start-up, a few milliseconds that the scheduler's noise on a
+// loaded machine outweighs, so comparing them directly failed about one run in
+// thirty. A baseline that dropped a term (a compile, or a test) still falls
+// below the work by at least 40ms and fails.
 func TestGatherBaselineIsNeverBelowAGatherOfTheSameScope(t *testing.T) {
+	const compileDelay, runDelay = 60 * time.Millisecond, 40 * time.Millisecond
+	// The fixture's tests per package, as respondAsGo lists and gathers them.
+	testsIn := map[string]int{"example.com": 2, "example.com/vm": 1, "example.com/calc": 2}
 	// The root package cannot be scoped to alone here: it is the module root.
-	scopes := []string{"", "example.com/vm", "example.com/calc"}
-	for _, scope := range scopes {
+	scopes := map[string][]string{
+		"":                 {"example.com", "example.com/vm", "example.com/calc"},
+		"example.com/vm":   {"example.com/vm"},
+		"example.com/calc": {"example.com/calc"},
+	}
+	for scope, pkgs := range scopes {
 		t.Run("scope "+scope, func(t *testing.T) {
+			var work time.Duration
+			for _, p := range pkgs {
+				work += compileDelay + time.Duration(testsIn[p])*runDelay
+			}
 			h := newCacheHarness(t)
-			h.env = []string{compileDelayEnv + "=60ms", runDelayEnv + "=40ms"}
+			h.env = []string{compileDelayEnv + "=" + compileDelay.String(), runDelayEnv + "=" + runDelay.String()}
 
 			gathered, err := h.coverage("TestTestMapHelperProcess", "", scope).Run()
 			if err != nil {
@@ -216,8 +234,12 @@ func TestGatherBaselineIsNeverBelowAGatherOfTheSameScope(t *testing.T) {
 				t.Fatalf("want no gather from a complete map, got %v", got)
 			}
 
-			if mapped.Elapsed < gathered.Elapsed {
-				t.Errorf("the map's baseline %s is below the gather's %s", mapped.Elapsed, gathered.Elapsed)
+			if gathered.Elapsed < work {
+				t.Errorf("the gather's %s is below the %s of work it does; the fixture is not what this test assumes", gathered.Elapsed, work)
+			}
+			if mapped.Elapsed < work {
+				t.Errorf("the map's baseline %s is below the %s of work a gather of the scope does (the gather measured %s)",
+					mapped.Elapsed, work, gathered.Elapsed)
 			}
 		})
 	}

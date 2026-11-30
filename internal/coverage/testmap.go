@@ -377,29 +377,9 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 		return mapResult{}
 	}
 
-	complete, attributable, reused := true, true, 0
-	mapped := make(map[string]Profile, len(names))
-	durations := make(map[string]time.Duration, len(names))
-	deps := map[string][]string{}
-	var toRun []string
-	for _, name := range names {
-		// A mapping is reused with the duration it was recorded with, since
-		// this run never times the test; one recorded without a duration is
-		// re-made rather than reused, so the entry written below has one for
-		// every test.
-		recorded, timed := cached.Durations[name]
-		if profile, keep := n.reuse[name]; keep && timed {
-			mapped[name] = profile
-			durations[name] = recorded
-			if keys := cached.Deps[name]; len(keys) > 0 {
-				deps[name] = keys
-			}
-			reused++
-
-			continue
-		}
-		toRun = append(toRun, name)
-	}
+	complete, attributable := true, true
+	mapped, durations, deps, toRun := reuseMappings(names, n.reuse, cached)
+	reused := len(mapped)
 	results := c.runTests(pkg, toRun, n.sources)
 	// Read in the listed order, never the order the runs finished in, so a
 	// package's log and entry do not depend on which test was quickest.
@@ -520,6 +500,36 @@ type narrowing struct {
 	fp      fingerprint
 	reuse   map[string]Profile
 	sources map[string]*depSource
+}
+
+// reuseMappings splits a package's tests into the ones whose mappings the
+// cached entry still holds, returned with their profiles, durations and
+// dependency keys, and the ones that must run again. A mapping is reused with
+// the duration it was recorded with, since this run never times the test; one
+// recorded without a duration is re-made rather than reused, so the entry
+// written afterwards has one for every test.
+func reuseMappings(names []string, reuse map[string]Profile, cached cachedPackage) (
+	map[string]Profile, map[string]time.Duration, map[string][]string, []string,
+) {
+	mapped := make(map[string]Profile, len(names))
+	durations := make(map[string]time.Duration, len(names))
+	deps := map[string][]string{}
+	var toRun []string
+	for _, name := range names {
+		recorded, timed := cached.Durations[name]
+		if profile, keep := reuse[name]; keep && timed {
+			mapped[name] = profile
+			durations[name] = recorded
+			if keys := cached.Deps[name]; len(keys) > 0 {
+				deps[name] = keys
+			}
+
+			continue
+		}
+		toRun = append(toRun, name)
+	}
+
+	return mapped, durations, deps, toRun
 }
 
 // reusableFrom takes the package's current fingerprint and works out which of

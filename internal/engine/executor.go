@@ -17,6 +17,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -76,13 +77,13 @@ const testTimeoutMarker = "panic: test timed out after "
 // indefinitely, which is the one hang the two time bounds below cannot catch.
 const outputDrainGrace = 2 * time.Second
 
-// buildFailureMarker and setupFailureMarker are what `go test` appends to the
-// FAIL line for a package whose test binary could not be built, or whose test
-// setup failed before any test ran. Both mean the mutant was never adjudicated.
-const (
-	buildFailureMarker = " [build failed]"
-	setupFailureMarker = " [setup failed]"
-)
+// buildFailureMarker is what `go test` appends to the FAIL line for a package
+// whose test binary could not be built: the mutant does not compile, so it was
+// never adjudicated. A package that could not even be loaded gets
+// " [setup failed]" instead, which no mutant can cause — gremlins never
+// touches an import — and is left to the evidence rule in getTestFailedStatus,
+// which makes it ERRORED.
+const buildFailureMarker = " [build failed]"
 
 // ExecutorDealer is the initializer for new workerpool.Executor.
 type ExecutorDealer interface {
@@ -248,9 +249,9 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 	// Zero means unset, which leaves the previous behaviour exactly as
 	// it was.
 	timeout := baseTime * time.Duration(coefficient)
-	if floor := configuration.GetDuration(configuration.UnleashTimeoutMinKey); timeout < floor {
-		timeout = floor
-	}
+	// runUnleash has already rejected a value it cannot read.
+	floor, _ := configuration.GetDuration(configuration.UnleashTimeoutMinKey)
+	timeout = max(timeout, floor)
 
 	jd := MutantExecutorDealer{
 		mod:           mod,
@@ -723,9 +724,15 @@ func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel
 			return mutator.Errored
 		}
 
-		status := getTestFailedStatus(exitErr.ExitCode())
+		status := getTestFailedStatus(exitErr.ExitCode(), scanner.sawFailedTestRun())
 		if status == mutator.NotViable {
 			m.noteNotViable(scanner)
+		}
+		if status == mutator.Errored && exitErr.ExitCode() == 1 {
+			log.Errorf("test run for %s reached no verdict: go test exited 1, but no test binary ran and failed;"+
+				" its output began: %s\n", m.mutant.Position(), scanner.firstLine())
+
+			return status
 		}
 		if status == mutator.Errored {
 			// The error carries the signal name ("signal: killed"), which is the only
@@ -758,10 +765,38 @@ type outputScanner struct {
 	seen      map[string]bool
 	carry     int
 	signalled bool
+
+	// The line-by-line state behind sawFailedTestRun. Each line is kept to its
+	// first maxScannedLine bytes, and overflow says the current one was cut.
+	line, prev, first []byte
+	overflow          bool
+	failedRun         bool
 }
 
 // scannedMarkers are the substrings outputScanner looks for.
-var scannedMarkers = append([]string{testTimeoutMarker, buildFailureMarker, setupFailureMarker}, outOfMemoryMarkers...)
+var scannedMarkers = append([]string{testTimeoutMarker, buildFailureMarker}, outOfMemoryMarkers...)
+
+// maxScannedLine bounds how much of one output line outputScanner keeps. go's
+// FAIL line for a package is "FAIL", the import path and the elapsed time, so
+// this is a bound on an import path's length, with room to spare.
+const maxScannedLine = 512
+
+// goFailedTestRun matches the line go prints for a package whose test binary
+// it ran and which did not pass: "FAIL\t<import path>\t<seconds>s". go prints
+// it for a failing test, for a panic, and for a binary that exits non-zero of
+// its own accord (os.Exit(1) in a test, a TestMain returning 1), and for
+// nothing else it reports with exit 1: a package that did not build or load
+// gets "FAIL\t<pkg> [build failed]" or "[setup failed]" instead, and a go
+// command that fails before reaching any package prints no FAIL line at all.
+var goFailedTestRun = regexp.MustCompile(`^FAIL\t\S+\t\d+\.\d+s$`)
+
+// notATestResult are the prefixes of the lines go prints just before that FAIL
+// line when the binary reached no result of its own: it never started
+// ("fork/exec …", or "exec: …" when go could not find what to run), a signal
+// ended it, or go itself gave up on it ("*** Test killed …: ran too long",
+// "*** Test I/O incomplete …"). The FAIL line after one of them is go's
+// bookkeeping, not a test's verdict.
+var notATestResult = []string{"fork/exec ", "exec: ", "signal: ", "*** Test "}
 
 // goSignalledTestBinary matches the two lines go writes when the test binary it
 // spawned was terminated by a signal: the reason, then the FAIL summary for the
@@ -800,6 +835,7 @@ func (s *outputScanner) Write(p []byte) (int, error) {
 	if goSignalledTestBinary.MatchString(window) {
 		s.signalled = true
 	}
+	s.scanLines(p)
 
 	// Retain just enough of the tail that a marker straddling two writes is
 	// still recognised on the next one.
@@ -809,6 +845,74 @@ func (s *outputScanner) Write(p []byte) (int, error) {
 	s.tail = window
 
 	return len(p), nil
+}
+
+// scanLines feeds p to the line-by-line state, ending a line at each '\n'.
+// It splits with bytes.Cut, so each pass consumes p up to the next '\n' or
+// to its end, and the loop always ends. The caller holds s.mu.
+func (s *outputScanner) scanLines(p []byte) {
+	for more := true; more; {
+		var chunk []byte
+		chunk, p, more = bytes.Cut(p, []byte{'\n'})
+		if room := maxScannedLine - len(s.line); len(chunk) > room {
+			chunk = chunk[:room]
+			s.overflow = true
+		}
+		s.line = append(s.line, chunk...)
+		if more {
+			s.endLine()
+		}
+	}
+}
+
+// endLine judges the line just completed and makes it the previous one.
+func (s *outputScanner) endLine() {
+	l := bytes.TrimSuffix(s.line, []byte("\r"))
+	if !s.overflow && goFailedTestRun.Match(l) && !hasAnyPrefix(s.prev, notATestResult) {
+		s.failedRun = true
+	}
+	if len(s.first) == 0 && len(bytes.TrimSpace(l)) > 0 {
+		s.first = append([]byte(nil), l...)
+	}
+	s.prev = append(s.prev[:0], l...)
+	s.line = s.line[:0]
+	s.overflow = false
+}
+
+func hasAnyPrefix(l []byte, prefixes []string) bool {
+	for _, p := range prefixes {
+		if bytes.HasPrefix(l, []byte(p)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// sawFailedTestRun reports whether go said a test binary it ran failed: the
+// only thing that makes go test's exit 1 a detection.
+func (s *outputScanner) sawFailedTestRun() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.failedRun
+}
+
+// firstLine is the first non-blank line of the output, or the unfinished line
+// when none has ended, kept to maxScannedLine bytes, to say in the log what a
+// run with no verdict printed.
+func (s *outputScanner) firstLine() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch {
+	case len(s.first) > 0:
+		return string(s.first)
+	case len(bytes.TrimSpace(s.line)) > 0:
+		return string(s.line)
+	default:
+		return "(no output)"
+	}
 }
 
 func (s *outputScanner) saw(marker string) bool {
@@ -823,10 +927,10 @@ func (s *outputScanner) sawTestTimeout() bool {
 	return s.saw(testTimeoutMarker)
 }
 
-// sawBuildFailure reports whether the package failed to build, or failed to set
-// up before any test ran. Either way the mutant was never adjudicated.
+// sawBuildFailure reports whether the package failed to build, so the mutant
+// was never adjudicated.
 func (s *outputScanner) sawBuildFailure() bool {
-	return s.saw(buildFailureMarker) || s.saw(setupFailureMarker)
+	return s.saw(buildFailureMarker)
 }
 
 // sawOutOfMemory reports whether the output shows a process running out of
@@ -961,7 +1065,12 @@ func run(ctx context.Context, cmd *exec.Cmd, limit memlimit.Limit) error {
 // getTestFailedStatus maps a non-zero exit status to a verdict. It is reached
 // only after runTests has ruled out the statuses that `go test` also folds into
 // exit 1 — a test timeout, a build failure, and a test binary killed by a
-// signal — so a 1 here really is a failing test, which is a detection. Status 2
+// signal. Exit 1 is still not a detection on its own: the go command exits 1
+// for anything that stops it, before or outside any test — a GOTMPDIR it
+// cannot use, a module it cannot download, a package it cannot load, a test
+// binary it cannot start. So a 1 is a kill only when failedRun says go
+// reported a test binary that ran and failed (see goFailedTestRun); without
+// that the run reached no verdict and is ERRORED. Status 2
 // is what a test BINARY returns when it panics; `go test` does not surface it,
 // but a direct binary invocation would, and it means the mutant was never
 // adjudicated.
@@ -971,10 +1080,12 @@ func run(ctx context.Context, cmd *exec.Cmd, limit memlimit.Limit) error {
 // can turn ordinary code into an allocation bomb and a memory cap then kills the
 // test process. That run produced no verdict, so it is neither a mutant the
 // tests failed to kill nor one they killed.
-func getTestFailedStatus(exitCode int) mutator.Status {
+func getTestFailedStatus(exitCode int, failedRun bool) mutator.Status {
 	switch {
-	case exitCode == 1:
+	case exitCode == 1 && failedRun:
 		return mutator.Killed
+	case exitCode == 1:
+		return mutator.Errored
 	case exitCode == 2:
 		return mutator.NotViable
 	case exitCode < 0:

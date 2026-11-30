@@ -133,23 +133,32 @@ func TestOutputScanner(t *testing.T) {
 		}
 	})
 
-	t.Run("recognises a build failure and a setup failure", func(t *testing.T) {
+	t.Run("recognises a build failure", func(t *testing.T) {
 		t.Parallel()
 
-		for name, output := range map[string]string{
-			"build": "# example.com/pkg [example.com/pkg.test]\n" +
-				"./x.go:5:2: undefined: missing\nFAIL\texample.com/pkg [build failed]\n",
-			"setup": "FAIL\texample.com/pkg [setup failed]\n",
-		} {
-			sut := newOutputScanner()
-			mustWrite(t, sut, output)
+		sut := newOutputScanner()
+		mustWrite(t, sut, "# example.com/pkg [example.com/pkg.test]\n"+
+			"./x.go:5:2: undefined: missing\nFAIL\texample.com/pkg [build failed]\n")
 
-			if !sut.sawBuildFailure() {
-				t.Errorf("%s failure went unnoticed", name)
-			}
-			if sut.sawTestTimeout() {
-				t.Errorf("%s failure was also read as a timeout", name)
-			}
+		if !sut.sawBuildFailure() {
+			t.Error("build failure went unnoticed")
+		}
+		if sut.sawTestTimeout() {
+			t.Error("build failure was also read as a timeout")
+		}
+	})
+
+	t.Run("a setup failure is not a build failure", func(t *testing.T) {
+		t.Parallel()
+
+		// A package go could not load says nothing about whether the mutant
+		// compiles: NOT VIABLE would drop an environment failure out of the
+		// denominator without a word, where ERRORED reports it.
+		sut := newOutputScanner()
+		mustWrite(t, sut, "FAIL\texample.com/pkg [setup failed]\n")
+
+		if sut.sawBuildFailure() {
+			t.Error("a setup failure was read as a build failure")
 		}
 	})
 
@@ -182,6 +191,151 @@ func TestOutputScanner(t *testing.T) {
 	})
 }
 
+// TestScannerSeesAFailedTestRun pins the evidence that turns go test's exit 1
+// into a kill: go's own FAIL line for a package whose test binary ran and
+// failed, "FAIL\t<pkg>\t<seconds>s". go prints it for a failing test, a
+// panic and a binary that exits non-zero on its own, and for nothing else
+// that exits 1, except a binary that never started or never finished, which
+// it announces on the line before.
+func TestScannerSeesAFailedTestRun(t *testing.T) {
+	t.Parallel()
+
+	testCases := map[string]struct {
+		output string
+		want   bool
+	}{
+		"a failing test": {
+			output: "--- FAIL: TestX (0.00s)\n    x_test.go:9: boom\nFAIL\nFAIL\texample.com/pkg\t0.005s\nFAIL\n",
+			want:   true,
+		},
+		"a test binary that exited 1 without output": {
+			output: "exit status 1\nFAIL\texample.com/pkg\t0.006s\nFAIL\n",
+			want:   true,
+		},
+		"a panic": {
+			output: "panic: boom\n\ngoroutine 7 [running]:\nexit status 2\nFAIL\texample.com/pkg\t0.013s\nFAIL\n",
+			want:   true,
+		},
+		"one failing package among several": {
+			output: "ok  \texample.com/a\t0.004s\n--- FAIL: TestX (0.00s)\nFAIL\nFAIL\texample.com/b\t0.005s\nFAIL\n",
+			want:   true,
+		},
+		"Windows line endings": {
+			output: "--- FAIL: TestX (0.00s)\r\nFAIL\r\nFAIL\texample.com/pkg\t0.005s\r\nFAIL\r\n",
+			want:   true,
+		},
+		"a missing GOTMPDIR": {
+			output: "go: creating work dir: stat /nonexistent: no such file or directory\n",
+		},
+		"a module that cannot be found": {
+			output: "go: finding module for package example.com/x\n# example.com/pkg\n" +
+				"x.go:2:8: cannot find module providing package example.com/x\nFAIL\texample.com/pkg [setup failed]\nFAIL\n",
+		},
+		"a build failure": {
+			output: "# example.com/pkg [example.com/pkg.test]\n./x.go:5:2: undefined: missing\n" +
+				"FAIL\texample.com/pkg [build failed]\nFAIL\n",
+		},
+		"no Go files": {
+			output: "# ./empty\nno Go files in /tmp/empty\nFAIL\t./empty [setup failed]\nFAIL\n",
+		},
+		"a test binary that could not start": {
+			output: "fork/exec /tmp/pkg.test: exec format error\nFAIL\texample.com/pkg\t0.001s\nFAIL\n",
+		},
+		"a test binary go could not find to run": {
+			output: "exec: \"supervisor\": executable file not found in $PATH\nFAIL\texample.com/pkg\t0.000s\nFAIL\n",
+		},
+		"a test binary go killed for running too long": {
+			output: "*** Test killed with quit: ran too long (11m0s).\nFAIL\texample.com/pkg\t660.001s\nFAIL\n",
+		},
+		"a test binary that left its output open": {
+			output: "PASS\n*** Test I/O incomplete 1m0s after exiting.\nexec: WaitDelay expired before I/O complete\n" +
+				"FAIL\texample.com/pkg\t60.002s\nFAIL\n",
+		},
+		"the final FAIL alone": {
+			output: "FAIL\n",
+		},
+		"a FAIL line that does not end": {
+			output: "FAIL\texample.com/pkg\t0.005s",
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// Every split point, as the pipe chunks wherever it likes.
+			for i := 0; i <= len(tc.output); i++ {
+				sut := newOutputScanner()
+				mustWrite(t, sut, tc.output[:i])
+				mustWrite(t, sut, tc.output[i:])
+				if got := sut.sawFailedTestRun(); got != tc.want {
+					t.Fatalf("split at %d: sawFailedTestRun() = %v, want %v", i, got, tc.want)
+				}
+			}
+		})
+	}
+
+	t.Run("a long line is bounded and still ends", func(t *testing.T) {
+		t.Parallel()
+
+		sut := newOutputScanner()
+		mustWrite(t, sut, strings.Repeat("x", 64*1024)+"\n")
+		if len(sut.line) > maxScannedLine || len(sut.prev) > maxScannedLine {
+			t.Fatalf("kept %d and %d bytes of a line, want at most %d", len(sut.line), len(sut.prev), maxScannedLine)
+		}
+		mustWrite(t, sut, "FAIL\texample.com/pkg\t0.005s\n")
+		if !sut.sawFailedTestRun() {
+			t.Fatal("a FAIL line after a long line went unnoticed")
+		}
+	})
+}
+
+// TestScannerBoundsALineAcrossWrites keeps a line that arrives in pieces to
+// maxScannedLine bytes in all, not per piece, and still reads a FAIL line
+// that is exactly maxScannedLine long: only a longer one is cut, and a cut
+// line is never a test result.
+func TestScannerBoundsALineAcrossWrites(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pieces", func(t *testing.T) {
+		t.Parallel()
+		sut := newOutputScanner()
+		mustWrite(t, sut, strings.Repeat("x", 10))
+		mustWrite(t, sut, strings.Repeat("y", maxScannedLine)+"\n")
+		if got := len(sut.firstLine()); got != maxScannedLine {
+			t.Errorf("kept %d bytes of the line, want %d", got, maxScannedLine)
+		}
+	})
+	t.Run("exactly the bound", func(t *testing.T) {
+		t.Parallel()
+		const head, tail = "FAIL\texample.com/", "\t0.005s"
+		line := head + strings.Repeat("p", maxScannedLine-len(head)-len(tail)) + tail
+		sut := newOutputScanner()
+		mustWrite(t, sut, line+"\n")
+		if !sut.sawFailedTestRun() {
+			t.Errorf("a FAIL line of %d bytes went unnoticed", len(line))
+		}
+	})
+}
+
+// TestScannerFirstLine pins what the log says a run with no verdict printed.
+func TestScannerFirstLine(t *testing.T) {
+	t.Parallel()
+
+	for output, want := range map[string]string{
+		"":                                      "(no output)",
+		"\n  \n":                                "(no output)",
+		"\ngo: creating work dir: boom\nmore\n": "go: creating work dir: boom",
+		"go: unfinished":                        "go: unfinished",
+		"first\r\nsecond\r\n":                   "first",
+	} {
+		sut := newOutputScanner()
+		mustWrite(t, sut, output)
+		if got := sut.firstLine(); got != want {
+			t.Errorf("firstLine() after %q = %q, want %q", output, got, want)
+		}
+	}
+}
+
 func mustWrite(t *testing.T, sut *outputScanner, s string) {
 	t.Helper()
 
@@ -195,12 +349,19 @@ func TestGetTestFailedStatus(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]struct {
-		want     mutator.Status
-		exitCode int
+		want      mutator.Status
+		exitCode  int
+		failedRun bool
 	}{
 		"a failing test suite killed the mutant": {
+			exitCode:  1,
+			failedRun: true,
+			want:      mutator.Killed,
+		},
+		// go exits 1 for whatever stops it, before or outside any test.
+		"exit 1 with no test binary that failed reached no verdict": {
 			exitCode: 1,
-			want:     mutator.Killed,
+			want:     mutator.Errored,
 		},
 		"a build failure means the mutant is not viable": {
 			exitCode: 2,
@@ -224,8 +385,8 @@ func TestGetTestFailedStatus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := getTestFailedStatus(tc.exitCode); got != tc.want {
-				t.Errorf("getTestFailedStatus(%d) = %s, want %s", tc.exitCode, got, tc.want)
+			if got := getTestFailedStatus(tc.exitCode, tc.failedRun); got != tc.want {
+				t.Errorf("getTestFailedStatus(%d, %v) = %s, want %s", tc.exitCode, tc.failedRun, got, tc.want)
 			}
 		})
 	}

@@ -1,5 +1,8 @@
 GO_CMD=go
-GO_TEST=${GO_CMD} test
+# The coverage package builds and runs hundreds of real test binaries: about
+# 4m on a fast Mac and just over go test's default 10m on a Windows runner,
+# where every process start and new binary costs more. Not a hang bound.
+GO_TEST=${GO_CMD} test -timeout 30m
 GO_BUILD=${GO_CMD} build
 RELEASER_CMD=goreleaser
 RELEASE=${RELEASER_CMD} release

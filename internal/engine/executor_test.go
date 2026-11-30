@@ -17,6 +17,7 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -32,6 +33,7 @@ import (
 	"github.com/go-gremlins/gremlins/internal/engine"
 	"github.com/go-gremlins/gremlins/internal/engine/workerpool"
 	"github.com/go-gremlins/gremlins/internal/gomodule"
+	"github.com/go-gremlins/gremlins/internal/log"
 	"github.com/go-gremlins/gremlins/internal/mutator"
 )
 
@@ -126,6 +128,9 @@ func TestMutatorTestExecution(t *testing.T) {
 		name          string
 		mutantStatus  mutator.Status
 		wantMutStatus mutator.Status
+		// wantLog is what the log must say of a run with no verdict; a
+		// run with one must log no "reached no verdict" at all.
+		wantLog string
 	}{
 		{
 			name:          "it skips NOT_COVERED",
@@ -146,6 +151,15 @@ func TestMutatorTestExecution(t *testing.T) {
 			wantMutStatus: mutator.Killed,
 		},
 		{
+			// go exits 1 for this exactly as it does for a failing test, but no
+			// test ran, so nothing detected the mutant.
+			name:          "if go fails before any test runs then mutation is ERRORED",
+			testResult:    fakeExecCommandGoFailure,
+			mutantStatus:  mutator.Runnable,
+			wantMutStatus: mutator.Errored,
+			wantLog:       "reached no verdict: go test exited 1, but no test binary ran and failed",
+		},
+		{
 			name:          "if build fails then mutation is BUILD FAILED",
 			testResult:    fakeExecCommandBuildFailure,
 			mutantStatus:  mutator.Runnable,
@@ -158,6 +172,7 @@ func TestMutatorTestExecution(t *testing.T) {
 			testResult:    fakeExecCommandSignalledTestBinary,
 			mutantStatus:  mutator.Runnable,
 			wantMutStatus: mutator.Errored,
+			wantLog:       "reached no verdict: the test binary was terminated by a signal",
 		},
 		{
 			// The run-phase timeout marker is evidence only alongside a child
@@ -177,6 +192,9 @@ func TestMutatorTestExecution(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			viperSet(map[string]any{configuration.UnleashDryRunKey: false})
 			defer viperReset()
+			logged := &bytes.Buffer{}
+			log.Init(logged, logged)
+			defer log.Reset()
 			wdDealer := newWdDealerStub(t)
 			holder := &commandHolder{}
 			mod := gomodule.GoModule{
@@ -218,15 +236,22 @@ func TestMutatorTestExecution(t *testing.T) {
 			if got.Status() != tc.wantMutStatus {
 				t.Errorf("expected mutation to be %v, but got: %v", tc.wantMutStatus, got.Status())
 			}
+			switch {
+			case tc.wantLog != "" && !strings.Contains(logged.String(), tc.wantLog):
+				t.Errorf("the log does not say %q:\n%s", tc.wantLog, logged.String())
+			case tc.wantLog == "" && strings.Contains(logged.String(), "reached no verdict"):
+				t.Errorf("a run with a verdict logged no verdict:\n%s", logged.String())
+			}
 
 			if tc.mutantStatus != mutator.NotCovered {
 				goTmpDirEnv := fmt.Sprintf("GOTMPDIR=%s", wdDealer.WorkDir())
+				// The last GOTMPDIR is the one the child gets (os/exec keeps
+				// the last of duplicate keys), and an earlier one is the
+				// inherited value, which a gremlins run over gremlins sets.
 				actualGoTmpDir := ""
 				for _, v := range holder.cmd.Env {
 					if strings.HasPrefix(v, "GOTMPDIR=") {
 						actualGoTmpDir = v
-
-						break
 					}
 				}
 				if goTmpDirEnv != actualGoTmpDir {
@@ -595,10 +620,23 @@ func TestCoverageProcessSuccess(_ *testing.T) {
 	os.Exit(0) // skipcq: RVV-A0003
 }
 
+// TestProcessTestsFailure prints what go test prints for a failing test, and
+// exits as go does: an exit 1 alone is no kill.
 func TestProcessTestsFailure(_ *testing.T) {
 	if os.Getenv("GO_TEST_PROCESS") != "1" {
 		return
 	}
+	fmt.Fprint(os.Stdout, "--- FAIL: TestX (0.00s)\n    x_test.go:9: boom\nFAIL\nFAIL\texample.com\t0.005s\nFAIL\n")
+	os.Exit(1) // skipcq: RVV-A0003
+}
+
+// TestProcessGoFailure is go failing before any test runs: exit 1, no test
+// binary.
+func TestProcessGoFailure(_ *testing.T) {
+	if os.Getenv("GO_TEST_PROCESS") != "1" {
+		return
+	}
+	fmt.Fprint(os.Stdout, "go: creating work dir: stat /nonexistent: no such file or directory\n")
 	os.Exit(1) // skipcq: RVV-A0003
 }
 
@@ -849,6 +887,13 @@ func fakeExecCommandWithHolder(got *commandHolder, fakeCmd func(ctx context.Cont
 
 func fakeExecCommandTestsFailure(ctx context.Context, command string, args ...string) *exec.Cmd {
 	cs := []string{"-test.run=TestProcessTestsFailure", "--", command}
+	cs = append(cs, args...)
+
+	return getCmd(ctx, cs)
+}
+
+func fakeExecCommandGoFailure(ctx context.Context, command string, args ...string) *exec.Cmd {
+	cs := []string{"-test.run=TestProcessGoFailure", "--", command}
 	cs = append(cs, args...)
 
 	return getCmd(ctx, cs)

@@ -574,7 +574,7 @@ func TestTestMapHelperProcessListFailure(t *testing.T) {
 	respondAsGo(t, "", "")
 }
 
-//nolint:cyclop // it stands in for three different commands; splitting it hides the shape
+//nolint:cyclop,gocyclo // it stands in for three different commands; splitting it hides the shape
 func respondAsGo(t *testing.T, failingTest, uncompilablePkg string) {
 	t.Helper()
 

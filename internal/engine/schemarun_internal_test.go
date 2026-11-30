@@ -194,6 +194,20 @@ func writeScript(t *testing.T, body string) string {
 	return path
 }
 
+// symlinkTo returns a fresh symlink to dir, or dir itself where one cannot be
+// made.
+func symlinkTo(t *testing.T, dir string) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Logf("no symlink: %v", err)
+
+		return dir
+	}
+
+	return link
+}
+
 // TestSchemaNullRun runs a stand-in test binary the way Prepare's null run
 // does and checks the command and the error.
 //
@@ -240,7 +254,10 @@ func TestSchemaNullRun(t *testing.T) {
 		// there.
 		out := filepath.Join(t.TempDir(), "out")
 		bin := writeScript(t, `{ pwd; env; } > `+out+`; : > written.txt`)
-		root, work := t.TempDir(), t.TempDir()
+		// The work directory is reached through a symlink, as macOS's TMPDIR
+		// is: the run must still be in the copy as named, which is where the
+		// overlay's keys are.
+		root, work := t.TempDir(), symlinkTo(t, t.TempDir())
 		d := dealer
 		d.mod = gomodule.GoModule{Name: "m", Root: root}
 		wdd := workdir.NewCachedDealer(work, root)
@@ -510,5 +527,34 @@ func TestExecuteSchemataStopsCollectingWhenCancelled(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("executeSchemata still collecting mutants 2s after the run was cancelled")
+	}
+}
+
+// TestSchemaMutantRunIsInTheDirectoryAsNamed runs a stand-in test binary the
+// way a mutant's run does, in a directory reached through a symlink, as
+// macOS's TMPDIR is. The run must see that directory as named, not as the OS
+// resolves it: the overlay's keys are under the named path, so a test running
+// the go command from the resolved one would build the unmutated source.
+func TestSchemaMutantRunIsInTheDirectoryAsNamed(t *testing.T) {
+	skipWithoutShell(t)
+	out := filepath.Join(t.TempDir(), "out")
+	bin := writeScript(t, `pwd > `+out)
+	dir := symlinkTo(t, t.TempDir())
+	s := &schemaExecutor{legacy: &mutantExecutor{
+		mutant:            &lineMutant{pkg: "m", line: 1},
+		execContext:       exec.CommandContext,
+		runCtx:            context.Background(),
+		wdDealer:          wdStub{dir: t.TempDir()},
+		testExecutionTime: 3 * time.Second,
+	}}
+
+	s.runOne(filepath.Join(t.TempDir(), "reach"), nil, binaryRun{pkg: "m", bin: bin, dir: dir})
+
+	raw, err := os.ReadFile(out) //nolint:gosec // G304: test code reading its script's output
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != dir {
+		t.Errorf("mutant run dir = %s, want %s as named", got, dir)
 	}
 }

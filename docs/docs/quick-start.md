@@ -20,7 +20,8 @@ Gremlins will report each mutation as:
 - `TIMED OUT`: The tests timed out while testing the mutation: the mutation actually made the tests fail, but not
   explicitly.
 - `NOT VIABLE`: The mutation makes the build fail.
-- `ERRORED`: The test run reached no verdict, because it was terminated by a signal rather than
+- `ERRORED`: The test run reached no verdict: it was terminated by a signal rather than
   exiting on its own — an out-of-memory kill, for instance, whether it took the `go` command or
-  the test binary it spawned. The mutation was neither caught nor missed, and a run reporting
-  any of these exits non-zero.
+  the test binary it spawned — or the `go` command failed before or outside any test, as it does
+  for a `GOTMPDIR` it cannot use, a module it cannot download or a package it cannot load. The
+  mutation was neither caught nor missed, and a run reporting any of these exits non-zero.

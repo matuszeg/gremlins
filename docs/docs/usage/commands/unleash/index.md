@@ -487,6 +487,11 @@ Sets the `go` command build tags.
 gremlins unleash --tags "tag1,tag2"
 ```
 
+Gremlins mutates only the files the `go` command compiles with these tags on the current `GOOS` and `GOARCH`. A file
+whose `//go:build` line is false there, or whose name ends in another platform's `_GOOS` or `_GOARCH` suffix (such as
+`procgroup_windows.go` on Linux), is left out of the run: no test run there can reach its code, so its mutants would
+only count as not covered. To test such a file, run Gremlins where it is built, or with the tag that builds it.
+
 ### Test CPU
 
 :material-flag: `--test-cpu` · :material-sign-direction: Default: `0`
@@ -646,6 +651,21 @@ coefficient. For example:
 gremlins unleash --timeout-coefficient=10
 ```
 
+### Timeout min
+
+:material-flag: `--timeout-min` · :material-sign-direction: Default: `0s`
+
+A floor under each mutant's timeout:
+`timeout = max(coverage time × coefficient, timeout-min)`. Use it when a fast
+suite gives a bound too tight for mutants that hit slower failure paths.
+
+The value needs a unit, such as `30s` or `2m`. Gremlins rejects a bare number
+like `30`, and `0` (the default) means no floor.
+
+```shell
+gremlins unleash --timeout-min=30s
+```
+
 ### Timeout max
 
 :material-flag: `--timeout-max` · :material-sign-direction:
@@ -709,8 +729,16 @@ the default allowance in place.
     exits 2, and what Gremlins spawns is `go`. Gremlins therefore scans the
     child's output to tell the three apart, so a timed-out mutant is recorded
     `TIMED OUT` rather than credited as a detection, and a mutant that does not
-    compile is recorded `NOT VIABLE`. The output is scanned as it streams and
-    then discarded, so a mutant that prints without bound cannot exhaust memory.
+    compile is recorded `NOT VIABLE`. The `go` command also exits 1 when it
+    fails before or outside any test — a `GOTMPDIR` it cannot use, a module it
+    cannot download, a package it cannot load (`[setup failed]`), a test binary
+    it cannot start — so exit status 1 is `KILLED` only when the output carries
+    `go`'s own `FAIL <package> <elapsed>` line for a test binary that ran and
+    failed; otherwise the mutant is `ERRORED`. A test binary that exits non-zero
+    of its own accord, from `os.Exit(1)` in a test or a `TestMain` returning 1,
+    is a failing package to `go test`, and so a kill. The output is scanned as
+    it streams and then discarded, so a mutant that prints without bound cannot
+    exhaust memory.
 
 [//]: # (@formatter:off)
 !!! note "Result Consistency"

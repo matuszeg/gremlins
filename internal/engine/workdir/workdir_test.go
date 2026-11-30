@@ -51,6 +51,42 @@ func TestCopyFolder(t *testing.T) {
 	}
 }
 
+// TestCopyLeavesNoFileOpen holds the copy to closing every file it opens. A
+// handle left open locks the file on Windows, so the work directory could not
+// be removed while gremlins runs; elsewhere it is a descriptor per file copied.
+func TestCopyLeavesNoFileOpen(t *testing.T) {
+	srcDir := t.TempDir()
+	populateSrcDir(t, srcDir, 3)
+	dealer := workdir.NewCachedDealer(t.TempDir(), srcDir)
+	defer dealer.Clean()
+
+	before := openFiles(t)
+	dstDir, err := dealer.Get("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after := openFiles(t); after > before {
+		t.Errorf("%d files open before the copy, %d after it", before, after)
+	}
+	if err := os.RemoveAll(dstDir); err != nil {
+		t.Errorf("the copy cannot be removed: %v", err)
+	}
+}
+
+// openFiles counts this process's open descriptors where the platform lists
+// them, and is 0 where it does not: on Windows the removal in the test is
+// what shows an open handle, since an open file cannot be deleted there.
+func openFiles(t *testing.T) int {
+	t.Helper()
+	for _, dir := range []string{"/proc/self/fd", "/dev/fd"} {
+		if entries, err := os.ReadDir(dir); err == nil {
+			return len(entries)
+		}
+	}
+
+	return 0
+}
+
 func checkForDifferentFile(t *testing.T, srcDir string, dstDir string) func(path string, srcFileInfo fs.FileInfo, err error) error {
 	t.Helper()
 

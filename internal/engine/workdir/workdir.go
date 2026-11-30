@@ -154,21 +154,31 @@ func copyPath(srcPath, dstPath string, info fs.FileInfo) error {
 	return nil
 }
 
-func doCopy(srcPath, dstPath string, fileMode fs.FileMode) error {
+// doCopy copies one file and closes both ends before it returns. An open
+// handle is more than a leaked descriptor on Windows: it locks the file, so a
+// work directory whose copies were left open cannot be removed until gremlins
+// exits.
+func doCopy(srcPath, dstPath string, fileMode fs.FileMode) (err error) {
 	//nolint:gosec // srcPath is internally controlled, not user input
 	s, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.Close() }()
 	//nolint:gosec // dstPath is internally controlled, not user input
 	d, err := os.OpenFile(dstPath, os.O_CREATE|os.O_RDWR, fileMode)
 	if err != nil {
 		return err
 	}
+	// A write the OS only reports on close is a failed copy, not a silent
+	// short file.
+	defer func() {
+		if cerr := d.Close(); err == nil {
+			err = cerr
+		}
+	}()
 
-	if _, err = io.Copy(d, s); err != nil {
-		return err
-	}
+	_, err = io.Copy(d, s)
 
-	return nil
+	return err
 }

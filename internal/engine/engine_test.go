@@ -23,6 +23,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -644,6 +647,65 @@ func TestSkipsTestdataAndVendorDirs(t *testing.T) {
 
 	if got := res.Mutants; len(got) != 0 {
 		t.Errorf("expected files under testdata/ and vendor/ to be skipped, got %d mutants", len(got))
+	}
+}
+
+// TestSkipsFilesTheBuildExcludes walks files that the go command would not
+// compile on this platform, by file name (_GOOS.go, _GOARCH.go) or by a
+// //go:build line, and requires none of their mutants: no test run here
+// can reach them, so each would count as NOT COVERED against the run. A file
+// built only with a tag is mutated when --tags names it.
+func TestSkipsFilesTheBuildExcludes(t *testing.T) {
+	f, _ := os.Open("testdata/fixtures/geq_go")
+	file, _ := io.ReadAll(f)
+	otherOS, otherArch := "windows", "s390x"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	if runtime.GOARCH == otherArch {
+		otherArch = "amd64"
+	}
+	constrained := func(expr string) *fstest.MapFile {
+		return &fstest.MapFile{Data: append([]byte("//go:build "+expr+"\n\n"), file...)}
+	}
+	sys := fstest.MapFS{
+		"built.go":                          {Data: file},
+		"thisos_" + runtime.GOOS + ".go":    {Data: file},
+		"otheros_" + otherOS + ".go":        {Data: file},
+		"otherarch_" + otherArch + ".go":    {Data: file},
+		"_underscore.go":                    {Data: file},
+		"nested/otheros_" + otherOS + ".go": {Data: file},
+		"constrained_other.go":              constrained(otherOS),
+		"constrained_this.go":               constrained(runtime.GOOS),
+		"tagged.go":                         constrained("gremlinstag"),
+	}
+	mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "."}
+
+	testCases := map[string]struct {
+		tags string
+		want []string
+	}{
+		"no_tags":   {want: []string{"built.go", "constrained_this.go", "thisos_" + runtime.GOOS + ".go"}},
+		"with_tags": {tags: "other,gremlinstag", want: []string{"built.go", "constrained_this.go", "tagged.go", "thisos_" + runtime.GOOS + ".go"}},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			viperSet(map[string]any{configuration.UnleashDryRunKey: true, configuration.UnleashTagsKey: tc.tags})
+			defer viperReset()
+			mut := engine.New(mod, engine.CodeData{}, newJobDealerStub(t), engine.WithDirFs(sys))
+			res := mut.Run(context.Background())
+
+			var got []string
+			for _, m := range res.Mutants {
+				if name := m.Position().Filename; !slices.Contains(got, name) {
+					got = append(got, name)
+				}
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("mutated files = %s, want %s", strings.Join(got, ", "), strings.Join(tc.want, ", "))
+			}
+		})
 	}
 }
 
