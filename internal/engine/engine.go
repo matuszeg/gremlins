@@ -21,10 +21,13 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -56,6 +59,9 @@ type Engine struct {
 	module       gomodule.GoModule
 	logger       report.MutantLogger
 	viability    Viability
+	// build decides which files the go command compiles here: the files it
+	// leaves out are never mutated, since no test run here can reach them.
+	build build.Context
 	// prepare is schemata.Prepare, replaceable in tests. It is called only
 	// when schemata is set.
 	prepare  PrepareFunc
@@ -90,6 +96,7 @@ func New(mod gomodule.GoModule, codeData CodeData, jDealer ExecutorDealer, opts 
 		),
 		prepare:  schemata.Prepare,
 		schemata: configuration.Get[bool](configuration.UnleashSchemataKey),
+		build:    buildContext(configuration.Get[string](configuration.UnleashTagsKey)),
 	}
 	for _, opt := range opts {
 		mut = opt(mut)
@@ -160,7 +167,7 @@ func (mu *Engine) Run(ctx context.Context) report.Results {
 
 			isGoCode := filepath.Ext(path) == ".go" && !strings.HasSuffix(path, "_test.go")
 
-			if isGoCode && !mu.codeData.Exclusion.IsFileExcluded(path) {
+			if isGoCode && !mu.codeData.Exclusion.IsFileExcluded(path) && mu.builds(path) {
 				mu.runOnFile(path)
 			}
 
@@ -174,6 +181,33 @@ func (mu *Engine) Run(ctx context.Context) report.Results {
 	res.Module = mu.module.Name
 
 	return res
+}
+
+// buildContext is the go command's view of which files it compiles here: the
+// GOOS, GOARCH and cgo setting of the environment, as go/build reads them,
+// and the --tags of the run, which go takes comma-separated.
+func buildContext(tags string) build.Context {
+	ctx := build.Default
+	ctx.BuildTags = strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' })
+
+	return ctx
+}
+
+// builds reports whether the go command compiles path, a slash-separated path
+// in the engine's fs.FS, for this platform and the run's tags: not when its
+// name ends in another _GOOS or _GOARCH, starts with _ or ., or its //go:build
+// line is false here. A file whose header cannot be read is kept: reading
+// it for mutants then fails and logs why, as before.
+func (mu *Engine) builds(path string) bool {
+	ctx := mu.build
+	ctx.JoinPath = pathpkg.Join
+	ctx.OpenFile = func(p string) (io.ReadCloser, error) { return mu.fs.Open(p) }
+	ok, err := ctx.MatchFile(pathpkg.Dir(path), pathpkg.Base(path))
+	if err != nil {
+		return true
+	}
+
+	return ok
 }
 
 func (mu *Engine) runOnFile(fileName string) {
