@@ -138,7 +138,7 @@ func init() {
 		return
 	}
 	p, err := helperPlan(raw, os.Args, os.Environ())
-	dieOn(err)
+	onError(err, die)
 	restoreFileLimit()
 	quiesce()
 	capped, errno := p.exec()
@@ -161,11 +161,12 @@ func helperPlan(raw string, argv, env []string) (*plan, error) {
 	return prepare(raw, argv[1], argv[2:], withoutLimit(env))
 }
 
-// dieOn kills the helper with err, if there is one. Apart from init it runs
-// in the test process, with no error, where its check is seen.
-func dieOn(err error) {
+// onError hands err to handle when there is one. It is init's check, kept
+// apart so that the test process, where init's coverage is not seen, can
+// run it with a handler that does not kill it.
+func onError(err error, handle func(error)) {
 	if err != nil {
-		die(err)
+		handle(err)
 	}
 }
 

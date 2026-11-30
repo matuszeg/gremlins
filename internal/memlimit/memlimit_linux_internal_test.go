@@ -155,7 +155,6 @@ func TestHelperPlan(t *testing.T) {
 	}
 	// The fewest arguments a helper runs with: the program and its argv[0].
 	p, err := helperPlan("1", []string{helperName, "/bin/prog", "prog"}, []string{limitEnv + "=1", "K=V"})
-	dieOn(err) // returns: there is no error
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +164,21 @@ func TestHelperPlan(t *testing.T) {
 	// prog and the nil that ends argv; K=V alone and its nil.
 	if len(p.argv) != 2 || len(p.envv) != 2 {
 		t.Errorf("argv has %d entries and envv %d, want 2 and 2", len(p.argv), len(p.envv))
+	}
+}
+
+func TestOnError(t *testing.T) {
+	t.Parallel()
+	var handled []error
+	record := func(err error) { handled = append(handled, err) }
+	onError(nil, record)
+	if len(handled) != 0 {
+		t.Fatalf("no error was handled as %v", handled)
+	}
+	boom := errors.New("boom")
+	onError(boom, record)
+	if len(handled) != 1 || !errors.Is(handled[0], boom) {
+		t.Errorf("handled %v, want only %v", handled, boom)
 	}
 }
 
