@@ -718,14 +718,19 @@ func testSchemaSharedDirectoryIsDetected(t *testing.T, fx schemaFixture) {
 func overlayPath(t *testing.T, env []string) string {
 	t.Helper()
 	flags, _ := envValue(env, "GOFLAGS")
+	// The last -overlay is the one go uses. An earlier one came in with the
+	// environment, as a gremlins run over gremlins gives these tests one.
+	var overlay string
 	for _, f := range strings.Fields(flags) {
 		if p, ok := strings.CutPrefix(f, "-overlay="); ok {
-			return p
+			overlay = p
 		}
 	}
-	t.Fatalf("no -overlay in GOFLAGS %q", flags)
+	if overlay == "" {
+		t.Fatalf("no -overlay in GOFLAGS %q", flags)
+	}
 
-	return ""
+	return overlay
 }
 
 // TestSchemaErroredRunIsExplained runs a mutant whose package runs are

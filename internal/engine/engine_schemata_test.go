@@ -128,6 +128,15 @@ func TestSchemataParity(t *testing.T) {
 	}
 }
 
+// TestMain clears GREMLINS_SCHEMATA_KEEP, which a gremlins run over gremlins
+// started with it passes on to these tests: the runs they start would then
+// keep their builds in that directory too, over the run's own. The one test
+// that keeps a build sets its own directory.
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv(engine.SchemataKeepEnv)
+	os.Exit(m.Run())
+}
+
 // TestARedTestIsNoKill runs --schemata over testdata/redbaseline. Sum's
 // mutant is covered only by tests that cannot tell it from the original, one
 // of which, TestBroken, fails with no mutant at all wherever gremlins runs it.
@@ -137,8 +146,11 @@ func TestSchemataParity(t *testing.T) {
 // known whole), the run fails as an errored run does, and the log names the
 // package and the test (#1397 in matuszeg/plumage).
 //
-// It is not parallel: it captures the global log.
+// It is not parallel: it captures the global log and clears GOTMPDIR, which
+// a gremlins run over this module sets for this test too, and with it set
+// TestBroken would fail the coverage run this test starts from.
 func TestARedTestIsNoKill(t *testing.T) {
+	t.Setenv("GOTMPDIR", "")
 	modRoot, err := filepath.Abs("testdata/redbaseline")
 	if err != nil {
 		t.Fatal(err)

@@ -36,19 +36,28 @@ const paramConfigFile = "config"
 // Execute initialises a new Cobra root command (gremlins) with a custom version
 // string used in the `-v` flag results.
 func Execute(ctx context.Context, version string) error {
+	return execute(ctx, version, os.Args[1:])
+}
+
+// execute is Execute with the command line given, not read from os.Args: a
+// test binary's os.Args carry its own -test.* flags (and, run by gremlins,
+// whatever else it is started with), which are no command line of gremlins.
+func execute(ctx context.Context, version string, args []string) error {
 	rootCmd, err := newRootCmd(ctx, version)
 	if err != nil {
 		return err
 	}
 
-	return rootCmd.execute()
+	return rootCmd.execute(args)
 }
 
 type gremlinsCmd struct {
 	cmd *cobra.Command
 }
 
-func (gc gremlinsCmd) execute() error {
+// execute runs the command over args. cobra reads os.Args when it is given
+// nil, so args must not be nil: pass []string{} for an empty command line.
+func (gc gremlinsCmd) execute(args []string) error {
 	var cfgFile string
 	cobra.OnInitialize(func() {
 		err := configuration.Init([]string{cfgFile})
@@ -58,6 +67,8 @@ func (gc gremlinsCmd) execute() error {
 		}
 	})
 	gc.cmd.PersistentFlags().StringVar(&cfgFile, paramConfigFile, "", "override config file")
+
+	gc.cmd.SetArgs(args)
 
 	return gc.cmd.Execute()
 }
