@@ -250,9 +250,8 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 	// it was.
 	timeout := baseTime * time.Duration(coefficient)
 	// runUnleash has already rejected a value it cannot read.
-	if floor, _ := configuration.GetDuration(configuration.UnleashTimeoutMinKey); timeout < floor {
-		timeout = floor
-	}
+	floor, _ := configuration.GetDuration(configuration.UnleashTimeoutMinKey)
+	timeout = max(timeout, floor)
 
 	jd := MutantExecutorDealer{
 		mod:           mod,
@@ -849,25 +848,20 @@ func (s *outputScanner) Write(p []byte) (int, error) {
 }
 
 // scanLines feeds p to the line-by-line state, ending a line at each '\n'.
-// The caller holds s.mu.
+// It splits with bytes.Cut, so each pass consumes p up to the next '\n' or
+// to its end, and the loop always ends. The caller holds s.mu.
 func (s *outputScanner) scanLines(p []byte) {
-	for len(p) > 0 {
-		end := bytes.IndexByte(p, '\n')
-		chunk := p
-		if end >= 0 {
-			chunk = p[:end]
-		}
-		room := maxScannedLine - len(s.line)
-		if len(chunk) > room {
+	for more := true; more; {
+		var chunk []byte
+		chunk, p, more = bytes.Cut(p, []byte{'\n'})
+		if room := maxScannedLine - len(s.line); len(chunk) > room {
 			chunk = chunk[:room]
 			s.overflow = true
 		}
 		s.line = append(s.line, chunk...)
-		if end < 0 {
-			return
+		if more {
+			s.endLine()
 		}
-		s.endLine()
-		p = p[end+1:]
 	}
 }
 

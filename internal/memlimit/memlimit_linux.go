@@ -137,13 +137,8 @@ func init() {
 	if !ok || len(os.Args) == 0 || os.Args[0] != helperName {
 		return
 	}
-	if len(os.Args) < 3 {
-		die(fmt.Errorf("memory limit: helper started with %d arguments, want a program and its argv", len(os.Args)-1))
-	}
-	p, err := prepare(raw, os.Args[1], os.Args[2:], withoutLimit(os.Environ()))
-	if err != nil {
-		die(err)
-	}
+	p, err := helperPlan(raw, os.Args, os.Environ())
+	dieOn(err)
 	restoreFileLimit()
 	quiesce()
 	capped, errno := p.exec()
@@ -152,6 +147,26 @@ func init() {
 	}
 	p.report(unix.Stderr, errno)
 	kill()
+}
+
+// helperPlan is the plan the helper started with argv and env carries out:
+// to execute argv[1] with argv[2:] under a cap of raw bytes, in env without
+// the variable that made it the helper. It runs in the test process too,
+// where its coverage is seen, which init's is not.
+func helperPlan(raw string, argv, env []string) (*plan, error) {
+	if len(argv) < 3 {
+		return nil, fmt.Errorf("memory limit: helper started with %d arguments, want a program and its argv", len(argv)-1)
+	}
+
+	return prepare(raw, argv[1], argv[2:], withoutLimit(env))
+}
+
+// dieOn kills the helper with err, if there is one. Apart from init it runs
+// in the test process, with no error, where its check is seen.
+func dieOn(err error) {
+	if err != nil {
+		die(err)
+	}
 }
 
 // die reports err, which the helper met before it capped itself, and kills

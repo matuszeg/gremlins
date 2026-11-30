@@ -289,6 +289,34 @@ func TestScannerSeesAFailedTestRun(t *testing.T) {
 	})
 }
 
+// TestScannerBoundsALineAcrossWrites keeps a line that arrives in pieces to
+// maxScannedLine bytes in all, not per piece, and still reads a FAIL line
+// that is exactly maxScannedLine long: only a longer one is cut, and a cut
+// line is never a test result.
+func TestScannerBoundsALineAcrossWrites(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pieces", func(t *testing.T) {
+		t.Parallel()
+		sut := newOutputScanner()
+		mustWrite(t, sut, strings.Repeat("x", 10))
+		mustWrite(t, sut, strings.Repeat("y", maxScannedLine)+"\n")
+		if got := len(sut.firstLine()); got != maxScannedLine {
+			t.Errorf("kept %d bytes of the line, want %d", got, maxScannedLine)
+		}
+	})
+	t.Run("exactly the bound", func(t *testing.T) {
+		t.Parallel()
+		const head, tail = "FAIL\texample.com/", "\t0.005s"
+		line := head + strings.Repeat("p", maxScannedLine-len(head)-len(tail)) + tail
+		sut := newOutputScanner()
+		mustWrite(t, sut, line+"\n")
+		if !sut.sawFailedTestRun() {
+			t.Errorf("a FAIL line of %d bytes went unnoticed", len(line))
+		}
+	})
+}
+
 // TestScannerFirstLine pins what the log says a run with no verdict printed.
 func TestScannerFirstLine(t *testing.T) {
 	t.Parallel()

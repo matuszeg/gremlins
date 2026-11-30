@@ -24,6 +24,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"syscall"
 	"testing"
@@ -137,5 +139,60 @@ func TestPrepare(t *testing.T) {
 		if p, err := prepare(c.raw, c.path, c.args, c.env); err == nil {
 			t.Errorf("prepare(%q, %q, %q, %q) = %+v, want an error", c.raw, c.path, c.args, c.env, p)
 		}
+	}
+}
+
+func TestHelperPlan(t *testing.T) {
+	t.Parallel()
+	for argc, argv := range [][]string{{helperName}, {helperName, "/bin/prog"}} {
+		want := "memory limit: helper started with " + strconv.Itoa(argc) + " arguments, want a program and its argv"
+		if p, err := helperPlan("1", argv, nil); err == nil || err.Error() != want {
+			t.Errorf("helperPlan(%q) = %+v, %v, want the error %q", argv, p, err, want)
+		}
+	}
+	if p, err := helperPlan("x", []string{helperName, "/bin/prog", "prog"}, nil); err == nil {
+		t.Errorf("helperPlan with an unreadable limit = %+v, want an error", p)
+	}
+	// The fewest arguments a helper runs with: the program and its argv[0].
+	p, err := helperPlan("1", []string{helperName, "/bin/prog", "prog"}, []string{limitEnv + "=1", "K=V"})
+	dieOn(err) // returns: there is no error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.prefix != "gremlins: memory limit: exec /bin/prog: " {
+		t.Errorf("prefix = %q, want the program argv[1] names", p.prefix)
+	}
+	// prog and the nil that ends argv; K=V alone and its nil.
+	if len(p.argv) != 2 || len(p.envv) != 2 {
+		t.Errorf("argv has %d entries and envv %d, want 2 and 2", len(p.argv), len(p.envv))
+	}
+}
+
+// TestQuiesce leaves the runtime no collection to run and one P.
+//
+// Not parallel: it changes the whole process's GC and GOMAXPROCS, and puts
+// them back.
+//
+//nolint:paralleltest // it changes the whole process's GC and GOMAXPROCS
+func TestQuiesce(t *testing.T) {
+	procs := runtime.GOMAXPROCS(0)
+	gc := debug.SetGCPercent(100)
+	memLimit := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() {
+		runtime.GOMAXPROCS(procs)
+		debug.SetGCPercent(gc)
+		debug.SetMemoryLimit(memLimit)
+	})
+
+	quiesce()
+
+	if got := debug.SetGCPercent(-1); got != -1 {
+		t.Errorf("GC percent = %d, want -1 (off)", got)
+	}
+	if got := debug.SetMemoryLimit(-1); got != math.MaxInt64 {
+		t.Errorf("memory limit = %d, want none (math.MaxInt64)", got)
+	}
+	if got := runtime.GOMAXPROCS(0); got != 1 {
+		t.Errorf("GOMAXPROCS = %d, want 1", got)
 	}
 }
