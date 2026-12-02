@@ -1,0 +1,6 @@
+package ignored
+
+// Sub has one mutant for binary - and one for unary -.
+func Sub(a, b int) int {
+	return a - -b
+}

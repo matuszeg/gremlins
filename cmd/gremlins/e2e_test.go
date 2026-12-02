@@ -79,6 +79,15 @@ func TestUnleashEndToEnd(t *testing.T) {
 			wantExit: 0,
 		},
 		{
+			name:    "unary and binary minus, and directories the go command ignores",
+			fixture: "ignored",
+			want: []string{
+				"calc.go:5:11 ARITHMETIC_BASE KILLED",
+				"calc.go:5:13 INVERT_NEGATIVES KILLED",
+			},
+			wantExit: 0,
+		},
+		{
 			name:     "dependent package tests run with cross-package",
 			fixture:  "crosspkg",
 			args:     []string{"--coverpkg", "./...", "--cross-package", "--threshold-efficacy", "100"},
