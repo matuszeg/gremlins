@@ -26,7 +26,17 @@ jobs:
       - name: Build gremlins
         run: go build -o "$RUNNER_TEMP/gremlins" ./cmd/gremlins
       - name: Run gremlins over the pull request's changes
-        # Not --silent: a failing self-check must say why.
-        run: '"$RUNNER_TEMP/gremlins" unleash --diff "$BASE_SHA" --test-selection'
+        # Not --silent: a failing self-check must say why. A change that places
+        # no mutant (docs, comments, tests only) scores 0% efficacy and fails the
+        # threshold, so a run with nothing killed, lived or uncovered passes.
+        run: |
+          set +e
+          "$RUNNER_TEMP/gremlins" unleash --diff "$BASE_SHA" --test-selection 2>&1 | tee "$RUNNER_TEMP/gremlins.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ] && grep -q '^Killed: 0, Lived: 0, Not covered: 0$' "$RUNNER_TEMP/gremlins.log"; then
+            echo "::notice::No mutant on the changed lines; nothing to test."
+            exit 0
+          fi
+          exit "$rc"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
