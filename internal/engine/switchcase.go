@@ -7,15 +7,15 @@ import (
 	"github.com/go-gremlins/gremlins/internal/coverage"
 )
 
-// caseSpan is the extent of the case expressions a coverage run proves were evaluated.
-type caseSpan struct{ from, to token.Pos }
+// span is the extent of source a coverage run proves was evaluated although no block holds it.
+type span struct{ from, to token.Pos }
 
 // evaluatedCases lists the case expressions of file the coverage profile proves were evaluated.
 // Go's profile opens a clause's block at its body, so the bodies that ran stand in for the cases.
 // callingDir translates the file's positions, which are relative to the calling directory, into
 // the profile's module-relative names (see coverage.ProfilePosition).
-func evaluatedCases(set *token.FileSet, file *ast.File, cov coverage.Profile, callingDir string) []caseSpan {
-	var spans []caseSpan
+func evaluatedCases(set *token.FileSet, file *ast.File, cov coverage.Profile, callingDir string) []span {
+	var spans []span
 	ast.Inspect(file, func(node ast.Node) bool {
 		if sw, ok := node.(*ast.SwitchStmt); ok {
 			spans = append(spans, switchEvaluatedCases(set, sw, cov, callingDir)...)
@@ -29,7 +29,7 @@ func evaluatedCases(set *token.FileSet, file *ast.File, cov coverage.Profile, ca
 
 // switchEvaluatedCases proves a clause's first expression by its own body, and every expression
 // of a clause by a later clause's body or the default's; a switch holding fallthrough proves none.
-func switchEvaluatedCases(set *token.FileSet, sw *ast.SwitchStmt, cov coverage.Profile, callingDir string) []caseSpan {
+func switchEvaluatedCases(set *token.FileSet, sw *ast.SwitchStmt, cov coverage.Profile, callingDir string) []span {
 	var cases []*ast.CaseClause
 	var ran []bool
 	last := -1
@@ -55,13 +55,13 @@ func switchEvaluatedCases(set *token.FileSet, sw *ast.SwitchStmt, cov coverage.P
 		}
 	}
 
-	var spans []caseSpan
+	var spans []span
 	for i, clause := range cases {
 		switch {
 		case i < last:
-			spans = append(spans, caseSpan{clause.List[0].Pos(), clause.List[len(clause.List)-1].End()})
+			spans = append(spans, span{clause.List[0].Pos(), clause.List[len(clause.List)-1].End()})
 		case ran[i]:
-			spans = append(spans, caseSpan{clause.List[0].Pos(), clause.List[0].End()})
+			spans = append(spans, span{clause.List[0].Pos(), clause.List[0].End()})
 		}
 	}
 
@@ -88,7 +88,7 @@ func fallsThrough(clause *ast.CaseClause) bool {
 	return ok && branch.Tok == token.FALLTHROUGH
 }
 
-func inCases(spans []caseSpan, pos token.Pos) bool {
+func inSpans(spans []span, pos token.Pos) bool {
 	for _, s := range spans {
 		if pos >= s.from && pos < s.to {
 			return true

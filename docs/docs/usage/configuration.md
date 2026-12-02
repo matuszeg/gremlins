@@ -49,13 +49,27 @@ unleash:
   integration: false
   dry-run: false
   tags: ""
+  coverpkg: ""
+  coverage-profile: ""
+  coverage-elapsed: ""
   output: ""
   diff: ""
   output-statuses: ""
+  output-diff-statuses: ""
   workers: 0 #(1)
   test-cpu: 0 #(2)
   timeout-coefficient: 0 #(3)
   timeout-min: 0s #(4)
+  timeout-max: ""
+  compile-allowance: ""
+  test-memory-limit: ""
+  test-selection: false
+  cross-package: false
+  map-workers: 1
+  schemata: true
+  schemata-build-timeout: ""
+  on-shutdown-status: not-run
+  fail-on: "" #(7)
   threshold: #(5)
     efficacy: 0
     mutant-coverage: 0
@@ -96,6 +110,8 @@ mutants:
    skipped except tests. To suppress mutations at a finer granularity
    (single statement, block, or file) without editing the configuration,
    see the [`//nomutant` directive](nomutant-directive.md).
+7. By default empty, which means no status fails the run by itself. Allowed
+   values are `timed-out` and `errored`, comma-separated.
 
 For further information check the specific command documentation.
 

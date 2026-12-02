@@ -315,7 +315,7 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun) (runR
 	cmd.WaitDelay = outputDrainGrace
 	procgroup.Setup(cmd)
 
-	err := run(ctx, cmd, m.testMemoryLimit)
+	used, err := run(ctx, cmd, m.testMemoryLimit)
 
 	exitCode := -1 // never started: classifyDirect's contract
 	if cmd.ProcessState != nil {
@@ -329,6 +329,10 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun) (runR
 	}
 	cancelled := m.runCtx.Err() != nil
 	deadlineHit := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if used > 0 {
+		return runResult{status: mutator.Errored, noVerdict: true, explanation: fmt.Sprintf(
+			"%s ended by --test-memory-limit: it used %d MiB of %d MiB\n", r.pkg, used>>20, m.testMemoryLimit>>20)}, cancelled
+	}
 	status := classifyDirect(err, exitCode, out.sawTestTimeout(), reached, deadlineHit, cancelled, pos)
 	res := runResult{status: status, noVerdict: exitCode < 0}
 	if status == mutator.Errored {

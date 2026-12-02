@@ -301,13 +301,9 @@ func (mu *Engine) prepareSchemata(ctx context.Context, d *MutantExecutorDealer, 
 	}
 
 	plan, err := mu.prepare(ctx, mod, workDir, d.buildTags, runnable, targets.testPkgs, d.compileAllowance, d.schemataBuildTimeout,
-		d.testMemoryLimit, d.schemaNullRun(ctx, workDir, targets))
+		d.schemaNullRun(ctx, workDir, targets))
 	if err != nil {
 		return plan, err
-	}
-	for _, e := range plan.Netted {
-		// A build that failed carries its output in the reason.
-		d.limitWarning.noteIfOutOfMemory(e.Reason)
 	}
 	for _, line := range nettedByReason(plan.Netted) {
 		log.Infof("schemata: netted %s\n", line)
@@ -498,8 +494,11 @@ func (m MutantExecutorDealer) nullRun(ctx context.Context, bin, dir, overlay str
 	cmd.WaitDelay = outputDrainGrace
 	procgroup.Setup(cmd)
 
-	err := run(ctx, cmd, m.testMemoryLimit)
+	used, err := run(ctx, cmd, m.testMemoryLimit)
 	switch {
+	case used > 0:
+		return fmt.Errorf("%s in %s: ended by --test-memory-limit: it used %d MiB of %d MiB",
+			filepath.Base(bin), dir, used>>20, m.testMemoryLimit>>20)
 	case err == nil:
 		return nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -509,7 +508,6 @@ func (m MutantExecutorDealer) nullRun(ctx context.Context, bin, dir, overlay str
 		return nil
 	}
 	text := out.String()
-	m.limitWarning.noteIfOutOfMemory(text)
 
 	return fmt.Errorf("%s in %s: %w%s\n%s", filepath.Base(bin), dir, err, firstFailure(text), text)
 }

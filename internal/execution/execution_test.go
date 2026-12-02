@@ -42,9 +42,9 @@ func TestExitErr(t *testing.T) {
 			wantExitCode: 11,
 		},
 		{
-			name:         "errored-mutants",
-			errorType:    execution.ErroredMutants,
-			wantExitMsg:  "test run reached no verdict for some mutants",
+			name:         "fail-on-status",
+			errorType:    execution.FailOnStatus,
+			wantExitMsg:  "mutants in a --fail-on status",
 			wantExitCode: 12,
 		},
 	}

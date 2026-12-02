@@ -22,18 +22,17 @@ import (
 
 	"github.com/go-gremlins/gremlins/internal/configuration"
 	"github.com/go-gremlins/gremlins/internal/engine"
-	"github.com/go-gremlins/gremlins/internal/memlimit"
 )
 
 func TestTestMemoryLimitSetting(t *testing.T) {
 	testCases := map[string]struct {
 		set     any
-		want    memlimit.Limit
+		want    uint64
 		wantErr bool
 	}{
 		"unset":     {set: nil, want: 0},
-		"bytes":     {set: "2621440000", want: 2500 << 20},
-		"suffixed":  {set: "2500M", want: 2500 << 20},
+		"bytes":     {set: "104857600", want: 100 << 20},
+		"suffixed":  {set: "2G", want: 2 << 30},
 		"malformed": {set: "2.5X", wantErr: true},
 	}
 	for name, tc := range testCases {

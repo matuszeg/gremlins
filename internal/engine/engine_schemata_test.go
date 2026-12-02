@@ -44,7 +44,6 @@ import (
 	"github.com/go-gremlins/gremlins/internal/execution"
 	"github.com/go-gremlins/gremlins/internal/gomodule"
 	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/memlimit"
 	"github.com/go-gremlins/gremlins/internal/mutator"
 	"github.com/go-gremlins/gremlins/internal/report"
 	"github.com/go-gremlins/gremlins/internal/schemata"
@@ -190,8 +189,11 @@ func TestARedTestIsNoKill(t *testing.T) {
 	log.Reset()
 	log.Init(rep, rep)
 	var exitErr *execution.ExitError
-	if err := report.Do(res); !errors.As(err, &exitErr) || exitErr.ExitCode() != execution.NewExitErr(execution.ErroredMutants).ExitCode() {
-		t.Errorf("report.Do = %v, want the errored-mutants exit", err)
+	viperSet(map[string]any{configuration.UnleashFailOnKey: "errored"})
+	err = report.Do(res)
+	viperReset()
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != execution.NewExitErr(execution.FailOnStatus).ExitCode() {
+		t.Errorf("report.Do = %v, want the --fail-on exit", err)
 	}
 	if want := "Schemata: placed 0, per-mutant path 0, no verdict 2\n"; !strings.Contains(rep.String(), want) {
 		t.Errorf("report does not contain %q:\n%s", want, rep.String())
@@ -267,11 +269,11 @@ func runParityWith(t *testing.T, mod gomodule.GoModule, prof coverage.Profile, w
 	d := engine.NewExecutorDealer(mod, wdd, time.Second, opts...)
 	var calls atomic.Int32
 	prepare := func(ctx context.Context, m gomodule.GoModule, workDir, tags string, runnable []mutator.Mutator,
-		testPkgs func(string) []string, allowance, buildTimeout time.Duration, memLimit memlimit.Limit, nullRun schemata.NullRunFunc,
+		testPkgs func(string) []string, allowance, buildTimeout time.Duration, nullRun schemata.NullRunFunc,
 	) (schemata.Plan, error) {
 		calls.Add(1)
 
-		return schemata.Prepare(ctx, m, workDir, tags, runnable, testPkgs, allowance, buildTimeout, memLimit, nullRun)
+		return schemata.Prepare(ctx, m, workDir, tags, runnable, testPkgs, allowance, buildTimeout, nullRun)
 	}
 	eng := engine.New(mod, engine.CodeData{Cov: prof}, d, engine.WithPrepare(prepare))
 	res := eng.Run(context.Background())
@@ -336,7 +338,7 @@ func paritySelection(t *testing.T, mod gomodule.GoModule, selection map[string]a
 	viperSet(selection)
 	c := coverage.NewWithCmd(inRoot, t.TempDir(), mod, coverage.WithTestMapCacheDir(t.TempDir()))
 	viperReset()
-	graph, err := deps.New(inRoot, c.ScanPath())
+	graph, err := deps.New(inRoot, mod.Root, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,12 +589,12 @@ func TestSchemataBuildTimeoutReachesPrepare(t *testing.T) {
 			var gotAllowance, gotBuild time.Duration
 			calls := 0
 			prepare := func(ctx context.Context, m gomodule.GoModule, workDir, tags string, runnable []mutator.Mutator,
-				testPkgs func(string) []string, allowance, buildTimeout time.Duration, memLimit memlimit.Limit, nullRun schemata.NullRunFunc,
+				testPkgs func(string) []string, allowance, buildTimeout time.Duration, nullRun schemata.NullRunFunc,
 			) (schemata.Plan, error) {
 				calls++
 				gotAllowance, gotBuild = allowance, buildTimeout
 
-				return schemata.Prepare(ctx, m, workDir, tags, runnable, testPkgs, allowance, buildTimeout, memLimit, nullRun)
+				return schemata.Prepare(ctx, m, workDir, tags, runnable, testPkgs, allowance, buildTimeout, nullRun)
 			}
 			eng := engine.New(mod, engine.CodeData{Cov: prof}, d, engine.WithPrepare(prepare))
 			eng.Run(context.Background())

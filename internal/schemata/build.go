@@ -17,6 +17,7 @@
 package schemata
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,7 +35,6 @@ import (
 
 	"github.com/go-gremlins/gremlins/internal/engine/workdir"
 	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/memlimit"
 	"github.com/go-gremlins/gremlins/internal/procgroup"
 )
 
@@ -77,10 +77,8 @@ type Build struct {
 // -- and compiles the test binary of every package in testPkgs in the copy
 // with `go test -c -overlay`, which lays the rewritten files over the copy's,
 // at most runtime.NumCPU() at a time, all within timeout (a path listed
-// twice is built once). Each build's go command, and the compiler and linker
-// it starts, run with their address space capped at memLimit, zero for none;
-// the caller is not capped. A package whose build was cut off -- by timeout,
-// a signal or the memory limit -- is built once more, at most half as many
+// twice is built once). A package whose build was cut off -- by timeout or
+// a signal -- is built once more, at most half as many
 // at a time, within a fresh timeout; a package whose source does not compile
 // is not. A package whose files cannot be written or whose binary does not
 // build has its error in the returned map and no binary; the other packages
@@ -89,19 +87,19 @@ type Build struct {
 // package that builds without test files is in Build.NoTests, with neither.
 // If the module cannot be copied, every package has that error.
 func BuildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[string]map[string][]byte,
-	testPkgs []string, timeout time.Duration, memLimit memlimit.Limit,
+	testPkgs []string, timeout time.Duration,
 ) (Build, map[string]error) {
-	return buildAll(ctx, modRoot, workDir, tags, rewritten, testPkgs, timeout, memLimit, buildTest)
+	return buildAll(ctx, modRoot, workDir, tags, rewritten, testPkgs, timeout, buildTest)
 }
 
 // buildFunc compiles the test binary of pkg, in the module copy dir with the
 // overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR:
 // buildTest's signature, and the seam the tests replace it through.
-type buildFunc func(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string, memLimit memlimit.Limit) error
+type buildFunc func(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error
 
 // buildAll is BuildAll with the build of each package done by build.
 func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[string]map[string][]byte,
-	testPkgs []string, timeout time.Duration, memLimit memlimit.Limit, build buildFunc,
+	testPkgs []string, timeout time.Duration, build buildFunc,
 ) (Build, map[string]error) {
 	// A path listed twice would start two `go test -c` writing one binary.
 	testPkgs = uniquePackages(testPkgs)
@@ -173,7 +171,7 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				bin := filepath.Join(binDir, names[p])
-				err := build(ctx, dir, goTmp, overlay, bin, tags, p, memLimit)
+				err := build(ctx, dir, goTmp, overlay, bin, tags, p)
 				mu.Lock()
 				defer mu.Unlock()
 				switch {
@@ -269,7 +267,7 @@ func classifyBuild(err error) buildFailure {
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == -1 {
 		return buildKilled
 	}
-	if msg := err.Error(); strings.Contains(msg, "signal: killed") || memlimit.ShowsOutOfMemory(msg) {
+	if msg := err.Error(); strings.Contains(msg, "signal: killed") || showsOutOfMemory(msg) {
 		return buildKilled
 	}
 
@@ -364,8 +362,8 @@ func writeOverlay(workDir, dir, src string, rels []string) (string, error) {
 // overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR. The go command runs in its own
 // process group, and the deadline kills the whole group: killing only the go
 // command would leave its compile and link processes running, competing with
-// whatever runs next. The go command's address space is capped at memLimit.
-func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string, memLimit memlimit.Limit) error {
+// whatever runs next.
+func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("schemata: build %s: %w", pkg, err)
 	}
@@ -387,19 +385,50 @@ func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string, 
 	procgroup.Setup(cmd)
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = waitDelay
-	memlimit.Wrap(cmd, memLimit)
-	out, err := cmd.CombinedOutput()
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Start()
+	if err == nil {
+		procgroup.Track(cmd)
+		err = cmd.Wait()
+		// Kill releases what Track holds, and ends anything the build left.
+		_ = procgroup.Kill(cmd)
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, ctxErr, out)
+		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, ctxErr, out.Bytes())
 	}
 	if err != nil {
-		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, err, out)
+		return fmt.Errorf("schemata: build %s: %w\n%s", pkg, err, out.Bytes())
 	}
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("%w: %s", ErrNoTestBinary, pkg)
 	}
 
 	return nil
+}
+
+// outOfMemoryMarkers are what the go command, a compiler or a linker prints
+// when it runs out of memory: the Go runtime ("out of memory", "cannot
+// allocate memory", "failed to reserve ...", "cannot reserve ...") and the
+// dynamic loader ("failed to map segment").
+var outOfMemoryMarkers = []string{
+	"out of memory",
+	"cannot allocate memory",
+	"failed to reserve",
+	"cannot reserve",
+	"failed to map segment",
+}
+
+// showsOutOfMemory reports whether s holds one of outOfMemoryMarkers.
+func showsOutOfMemory(s string) bool {
+	for _, m := range outOfMemoryMarkers {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // binaryNames gives each import path a distinct file name for its test

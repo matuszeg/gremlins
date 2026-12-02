@@ -46,6 +46,7 @@ const (
 	UnleashWorkersKey            = "unleash.workers"
 	UnleashTestCPUKey            = "unleash.test-cpu"
 	UnleashTimeoutCoefficientKey = "unleash.timeout-coefficient"
+	UnleashTestMemoryLimitKey    = "unleash.test-memory-limit"
 	// UnleashTimeoutMinKey is the floor under the per-mutant timeout.
 	UnleashTimeoutMinKey       = "unleash.timeout-min"
 	UnleashTimeoutMaxKey       = "unleash.timeout-max"
@@ -62,7 +63,7 @@ const (
 	UnleashThresholdMCoverageKey   = "unleash.threshold.mutant-coverage"
 	UnleashOutputDiffStatusesKey   = "unleash.output-diff-statuses"
 	UnleashOnShutdownStatusKey     = "unleash.on-shutdown-status"
-	UnleashTestMemoryLimitKey      = "unleash.test-memory-limit"
+	UnleashFailOnKey               = "unleash.fail-on"
 	UnleashMapWorkersKey           = "unleash.map-workers"
 )
 
