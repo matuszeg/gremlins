@@ -220,8 +220,9 @@ func TestCoverageParsesBackslashCallingDirOnWindows(t *testing.T) {
 		CallingDir: `cmd\example`,
 	}
 	cov := coverage.NewWithCmd(fakeExecCommandSuccess(nil), "testdata/nested_dir", mod)
+	// Named from the module root, as on every other OS.
 	want := coverage.Profile{
-		"sub/main.go": {
+		"cmd/example/sub/main.go": {
 			{
 				StartLine: 47,
 				StartCol:  2,
