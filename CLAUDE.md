@@ -208,10 +208,9 @@ uncompilable mutant as KILLED.
   integration branch and the only branch consumers pin. Fork PRs target
   `all-changes`.
 - A fix for an upstream issue branches off upstream `main`, never off
-  `all-changes`, so each upstream PR stands alone. Upstream is dormant:
-  adopt its open PRs into `all-changes` rather than waiting. Adopting
-  keeps authorship, but strip any `Co-Authored-By` trailer or the commit
-  hook blocks the commit.
+  `all-changes`, so each upstream PR stands alone. Adopting someone
+  else's open upstream PR into `all-changes` keeps authorship, but strip
+  any `Co-Authored-By` trailer or the commit hook blocks the commit.
 - Audit `all-changes` by content, not by `git merge-base --is-ancestor`:
   it carries its own copies of fixes, so ancestry lies.
 - Never force-push `all-changes`. A pinned SHA that is orphaned still
@@ -219,6 +218,33 @@ uncompilable mutant as KILLED.
 - Refused, do not re-adopt: scanning test output for a `FAIL` prefix to
   decide a verdict (a suite that prints "FAILED to connect" reads as a
   false KILLED).
+
+### Upstream PRs
+
+The maintainer (k3rn31) reviews and merges promptly, so an open PR is
+taken as ready. What he has asked for:
+
+- **Draft until ready.** Open a PR as a draft (`gh pr create --draft`)
+  while it is still being worked on, and mark it ready (`gh pr ready`)
+  only when it is done and CI is green. Switch an open PR back to draft
+  (`gh pr ready --undo`) before reworking it, or while it waits to be
+  split or on another PR.
+- Port onto upstream `main` only what the change needs. No fork or
+  consumer issue numbers, project names or measurements in commits,
+  comments or the description, and no `Co-Authored-By` trailer.
+- Small PRs. He will not review one of thousands of lines: split it, with
+  new behaviour behind a flag that is off by default.
+- Search upstream issues and other people's open PRs first, and build on
+  them rather than duplicating them.
+- Code comments a line or two; the PR description carries the why. PR
+  comments are short and in the first person singular ("I", never "we"):
+  he reads them as one person.
+- "Rebase" is satisfied by merging `main` into the branch. A PR that
+  conflicts with `main` gets no GitHub Actions run, so merge `main` in
+  when it conflicts.
+- Before pushing, run `go test ./...` and golangci-lint with both the
+  host and `GOOS=windows`: upstream CI runs Windows, and lint findings
+  there only show under `GOOS=windows`.
 
 ### Re-pinning a consumer
 
