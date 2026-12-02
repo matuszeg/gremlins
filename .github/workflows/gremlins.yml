@@ -29,9 +29,10 @@ jobs:
         # Not --silent: a failing self-check must say why. A change that places
         # no mutant (docs, comments, tests only) scores 0% efficacy and fails the
         # threshold, so a run with nothing killed, lived or uncovered passes.
+        # --fail-on errored: a mutant whose run reached no verdict fails it too.
         run: |
           set +e
-          "$RUNNER_TEMP/gremlins" unleash --diff "$BASE_SHA" --test-selection 2>&1 | tee "$RUNNER_TEMP/gremlins.log"
+          "$RUNNER_TEMP/gremlins" unleash --diff "$BASE_SHA" --test-selection --fail-on errored 2>&1 | tee "$RUNNER_TEMP/gremlins.log"
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ] && grep -q '^Killed: 0, Lived: 0, Not covered: 0$' "$RUNNER_TEMP/gremlins.log"; then
             echo "::notice::No mutant on the changed lines; nothing to test."

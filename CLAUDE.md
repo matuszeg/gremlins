@@ -276,7 +276,9 @@ is stamped.
   absolute roots pass while the real run places zero mutants. Test new
   path logic through `gomodule.Init("./pkg")` after `t.Chdir`.
 - A null run (no mutant applied) that fails twice is fatal: that
-  package's mutants are ERRORED and the run exits non-zero.
+  package's mutants are ERRORED. ERRORED alone no longer fails the run;
+  only `--fail-on errored` turns it into exit 12, so a consumer's gate
+  must pass that flag.
 - `--test-selection` pays off only on scoped runs, because the test map
   covers only the scan path. Benchmark the invocation the consumer's
   wrapper script or CI step actually issues, not `gremlins unleash .`:

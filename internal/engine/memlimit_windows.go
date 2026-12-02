@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build windows
 
 /*
  * Copyright 2026 The Gremlins Authors
@@ -16,12 +16,14 @@
  *    limitations under the License.
  */
 
-package memlimit
+package engine
 
-import "os/exec"
+import "errors"
 
-// Enforced reports whether Wrap caps anything on this platform.
-const Enforced = false
+// MemoryLimitEnforced reports whether --test-memory-limit is enforced here.
+const MemoryLimitEnforced = false
 
-// Wrap leaves cmd alone: the limit is enforced on Linux only.
-func Wrap(*exec.Cmd, Limit) {}
+// scanProcessGroups is never called: Windows has no process groups to measure.
+func scanProcessGroups() (map[int]uint64, error) {
+	return nil, errors.ErrUnsupported
+}

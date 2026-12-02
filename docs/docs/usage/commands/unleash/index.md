@@ -15,6 +15,11 @@ If the module build requires tags
 gremlins unleash --tags "tag1,tag2"
 ```
 
+Gremlins mutates only the files the `go` command compiles with these tags on the current `GOOS` and `GOARCH`. A file
+whose `//go:build` line is false there, or whose name ends in another platform's `_GOOS` or `_GOARCH` suffix (such as
+`proc_windows.go` on Linux), is left out of the run: no test run there can reach its code, so its mutants would
+only count as not covered. To test such a file, run Gremlins where it is built, or with the tag that builds it.
+
 ## Flags
 
 `unleash` supports several flags to fine tune its behaviour.
@@ -99,6 +104,33 @@ The value is any Go duration string.
 ```shell
 gremlins unleash --coverage-profile coverage.out --coverage-elapsed 90s
 ```
+
+### Cross package
+
+:material-flag: `--cross-package` · :material-sign-direction: Default: `false`
+
+By default a mutant is tested only by the tests of its own package. A test in another package
+that exercises the mutated code never runs, so a mutant your suite does catch can be reported
+as `LIVED`.
+
+With this flag Gremlins also runs the tests of every package in the module that **depends on**
+the mutated one, through its code or through its tests, in the same `go test` invocation. The
+dependents come from a single `go list`, so no extra coverage run is needed.
+
+It is off by default because it is slower: each dependent package is rebuilt and its tests run
+for every mutant. It has no effect in [integration mode](#integration-mode), which already runs
+the whole module.
+
+```shell
+gremlins unleash --cross-package
+```
+
+[//]: # (@formatter:off)
+!!! tip
+    A line executed only by another package's tests is `NOT COVERED` and never tested. Add
+    [`--coverpkg`](#cover-packages) with your module's packages so the coverage run counts it,
+    or combine this flag with [`--test-selection`](#test-selection), whose map sees those lines.
+[//]: # (@formatter:on)
 
 ### Exclude files
 
@@ -244,6 +276,22 @@ gremlins unleash --output-diff-statuses lk
 
 - `l` - LIVED
 - `k` - KILLED
+
+### Fail on
+
+:material-flag: `--fail-on` · :material-sign-direction: Default: empty
+
+A comma-separated list of statuses that fail the run with exit code 12 when
+any mutant ends in one of them, even if the thresholds are met. The allowed
+values are `timed-out` (which takes in `RUN TIMED OUT` too) and `errored`.
+Neither status counts toward test
+efficacy or mutator coverage, so without this flag a run can pass with
+mutants the tests never judged. A threshold failure (exit code 10 or 11) is
+reported first.
+
+```shell
+gremlins unleash --fail-on=timed-out,errored
+```
 
 ### Increment decrement
 
@@ -507,20 +555,46 @@ This flag overrides the number of CPUs the Go test tool will utilize. By default
 gremlins unleash --test-cpu=1
 ```
 
+### Test memory limit
+
+:material-flag: `--test-memory-limit` · :material-sign-direction: Default: `""` (no limit)
+
+A cap on the memory each mutant's test run may use. A mutant can turn a loop
+into one that never ends and allocates on every pass, and with a worker per
+CPU a few of those can exhaust the machine before the timeout ends them.
+
+While a run is going, Gremlins measures the resident memory (RSS) of its whole
+process group, which is `go test`, the compiler and linker it starts, and the
+test binary, a few times a second. Once that is over the limit, Gremlins ends
+the group, logs the position, the limit and what it measured, and reports the
+mutant as `ERRORED`: the run reached no verdict, so it counts toward neither
+test efficacy nor mutator coverage.
+
+The value is a number of bytes with an optional `M` (MiB) or `G` (GiB)
+suffix, such as `2G` or `2500M`. Empty or `0` means no limit. A malformed
+value stops the run before it starts. Gremlins itself and the coverage run
+are not capped. With [schemata](#schemata), each run of a schema test binary
+and its null run are capped the same way; the one build of the schema
+binaries is not.
+
+```shell
+gremlins unleash --test-memory-limit=2G
+```
+
+Leave room for the toolchain: the `go` command and the linker count toward the
+limit too, and a limit they go over makes every mutant `ERRORED`. Because it
+counts resident memory, address space the Go runtime or `-race` only reserves
+does not count toward it.
+
+On Windows the flag is accepted and not enforced, and the run says so once.
+
 ### Test selection
 
 :material-flag: `--test-selection` · :material-sign-direction: Default: `false`
 
-By default Gremlins runs every test in the package where the mutant is. Package membership is a
-guess at which tests could notice a mutation; coverage is the answer. With this flag Gremlins
-runs only the tests **of that package** that actually execute the mutated line.
-
-This cannot cost more than not using it. The package is the same one, so its test binary was
-being built and its fixtures paid for either way; the only difference is that fewer of its tests
-run. Measured on a module of 450 mutants, it performed 24% of the test executions the whole-suite
-behaviour did.
-
-When a mutant survives, the report names the tests that ran against it:
+By default a mutant is tested by every test of its package. With this flag Gremlins runs only the
+tests that execute the mutated line, in one `go test` with a `-run` pattern. When a mutant
+survives, the report names the tests that ran against it:
 
 ```
        LIVED CONDITIONALS_BOUNDARY at vm/vm.go:6:10
@@ -554,29 +628,6 @@ gremlins unleash --test-selection
     the behaviour without the flag. The same happens for a mutant the map has nothing to say
     about, and in `--integration` mode, where the whole module runs for every mutant by design.
 [//]: # (@formatter:on)
-
-### Cross package
-
-:material-flag: `--cross-package` · :material-sign-direction: Default: `false`
-
-Tests a mutant against the packages that **depend on** the one it is in, not only that one. A
-mutation can only break a package that uses the mutated code, so those are the packages worth
-running — and package scoping never runs them, which is how a mutant your suite does catch gets
-reported as surviving. That is
-[go-gremlins/gremlins#224](https://github.com/go-gremlins/gremlins/issues/224), where a
-maintainer filed a bug against a `LIVED` verdict that was correct for what it had measured.
-
-It needs no coverage map and no mapping phase. Which packages a change could break is a question
-about imports, and one `go list` answers it — including packages whose *tests* import the mutated
-one, which exercise it even when their own code does not.
-
-```shell
-gremlins unleash --cross-package
-```
-
-It is off by default because it is not free: the packages it adds are recompiled by the mutation,
-and each pays its own test fixtures. On a module of 450 mutants the mutant phase went from 15.4 to
-22.4 minutes, and the widest runs exhausted a 3 GB memory cap.
 
 ### Combining the two
 
@@ -773,9 +824,8 @@ Left empty, the bound is derived: the compile allowance times the number of
 test packages built, and never less than 10 minutes. The run's own context
 still bounds everything, so a hung toolchain cannot outlive the run.
 
-A package whose build is cut off — by this bound, by a signal, or by
-[`--test-memory-limit`](#test-memory-limit) — is built once more, at half the
-parallelism, with a fresh bound. Only a package that does not compile, or
+A package whose build is cut off — by this bound or by a signal — is built
+once more, at half the parallelism, with a fresh bound. Only a package that does not compile, or
 whose retry fails too, sends its mutants to the per-mutant path, and the log
 line says which: `does not compile`, `timed out after a retry` or
 `was killed after a retry`.
@@ -786,55 +836,6 @@ gremlins unleash --schemata-build-timeout=30m
 
 A malformed or non-positive value is reported on stderr and ignored, leaving
 the derived bound in place.
-
-### Test memory limit
-
-:material-flag: `--test-memory-limit` · :material-sign-direction:
-Default: `""` (no limit) · Linux only
-
-A cap on the address space of each test process Gremlins starts: the `go test`
-of a mutant without schemata, each run of a schema test binary, the null runs,
-and the `go test -c` that builds the schema binaries. The compiler, linker and
-test binaries those start inherit it. Gremlins itself is not capped.
-
-The value is a number of bytes with an optional `K`, `M`, `G` or `T` suffix,
-each a power of 1024 and optionally followed by `B` or `iB` (`2500M`, `2.5G`,
-`2560000K`). Empty or `0` means no limit. A malformed value stops the run
-before it starts.
-
-This is the protection `ulimit -v` around the whole run used to give against
-a mutant that never terminates and allocates on every pass — see
-[Timeout max](#timeout-max) — but per test process: the runaway test binary
-alone dies of the limit, and the other workers carry on. Wrapping Gremlins in
-`ulimit -v` instead caps Gremlins too, and with schemata Gremlins type-checks
-the module in-process, which can need more address space than a test binary
-should get.
-
-```shell
-gremlins unleash --test-memory-limit=2500M
-```
-
-A test binary killed by the limit is judged the way it was under `ulimit -v`.
-The Go runtime ends it with `fatal error: out of memory` and exit status 2,
-not with a signal. Without schemata, `go test` folds that into a failing test
-and the mutant is `KILLED`. With schemata, a run that fails after reaching the
-mutant is `KILLED` as well. A limit too small for the `go` command, the
-compiler or the linker shows as `NOT VIABLE`, as it did under `ulimit -v`.
-`NOT VIABLE` mutants leave the efficacy denominator, so a run like that can
-look cleaner than it is. When a schema build or a null run fails, or a mutant
-is recorded `NOT VIABLE`, and its output shows it ran out of memory, Gremlins
-warns once per run, naming the flag and its value.
-
-The limit is set before each process executes, the way `ulimit -v` sets it,
-not on the process after it has started. The difference matters: the Go
-runtime sizes the address space it reserves at start-up by the limit it
-finds, so a binary capped after it started has already reserved more and
-can die of the limit before running a test. Gremlins starts each process
-through a copy of itself that sets the limit and then executes the command in
-its place, keeping the same process, arguments, environment and directory.
-
-On other platforms the flag is accepted, and the run says once that the limit
-is not enforced.
 
 ### On-shutdown status
 

@@ -39,8 +39,8 @@ type Graph struct {
 	dependents map[string][]string
 }
 
-// Dependents returns the packages whose code or tests depend on pkg, in a
-// stable order. The package itself is not among them.
+// Dependents returns the packages whose code or tests depend on pkg, sorted.
+// The package itself is not among them. A nil graph has none.
 func (g *Graph) Dependents(pkg string) []string {
 	if g == nil {
 		return nil
@@ -58,14 +58,18 @@ func (g *Graph) Len() int {
 	return len(g.dependents)
 }
 
-// New builds the dependency graph of the packages under scanPath.
-//
-// It costs one `go list`, which compiles nothing and runs nothing. That is the
-// whole of what cross-package mutation testing needs to know: unlike selecting
-// tests by coverage, "which packages could this change break" is answered
-// statically.
-func New(cmdContext execContext, scanPath string) (*Graph, error) {
-	out, err := cmdContext("go", "list", "-f", listFormat, scanPath).CombinedOutput()
+// New builds the dependency graph of the module rooted at dir. It lists the
+// whole module, not only the scanned subtree, because a package that depends on
+// the mutated one can live anywhere in it.
+func New(cmdContext execContext, dir, buildTags string) (*Graph, error) {
+	args := []string{"list"}
+	if buildTags != "" {
+		args = append(args, "-tags", buildTags)
+	}
+	args = append(args, "-f", listFormat, "./...")
+	cmd := cmdContext("go", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("impossible to list the packages of the module: %w\n%s", err, out)
 	}

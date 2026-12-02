@@ -31,12 +31,13 @@ import (
 
 // helperEnv makes the test binary play a part in the process tree instead of
 // running the tests: "parent" starts a "child" and prints its ID, and both
-// then wait to be killed.
+// then wait to be killed. A "leaver" does the same but exits at once, leaving
+// its child orphaned, as a go command that exits before its test binary does.
 const helperEnv = "GREMLINS_PROCGROUP_HELPER"
 
 func TestMain(m *testing.M) {
-	switch os.Getenv(helperEnv) {
-	case "parent":
+	switch role := os.Getenv(helperEnv); role {
+	case "parent", "leaver":
 		child := exec.Command(os.Args[0]) //nolint:gosec // G204: the test binary itself
 		child.Env = append(os.Environ(), helperEnv+"=child")
 		if err := child.Start(); err != nil {
@@ -44,7 +45,9 @@ func TestMain(m *testing.M) {
 			os.Exit(3)
 		}
 		_, _ = fmt.Fprintln(os.Stdout, child.Process.Pid)
-		time.Sleep(time.Minute)
+		if role == "parent" {
+			time.Sleep(time.Minute)
+		}
 		os.Exit(0)
 	case "child":
 		time.Sleep(time.Minute)
@@ -55,10 +58,20 @@ func TestMain(m *testing.M) {
 
 // TestKillTakesTheWholeTree holds Kill to what it is for: a timed-out `go
 // test` is killed together with the test binary it started, which otherwise
-// runs on, and on Windows keeps the work directory's files locked.
+// runs on, and on Windows keeps the work directory's files locked. It does so
+// even when go has already exited and left the test binary orphaned.
 func TestKillTakesTheWholeTree(t *testing.T) {
+	for _, role := range []string{"parent", "leaver"} {
+		t.Run(role, func(t *testing.T) {
+			killsTheTree(t, role)
+		})
+	}
+}
+
+func killsTheTree(t *testing.T, role string) {
+	t.Helper()
 	cmd := exec.Command(os.Args[0]) //nolint:gosec // G204: the test binary itself
-	cmd.Env = append(os.Environ(), helperEnv+"=parent")
+	cmd.Env = append(os.Environ(), helperEnv+"="+role)
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +80,7 @@ func TestKillTakesTheWholeTree(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	procgroup.Track(cmd)
 	line, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil {
 		_ = procgroup.Kill(cmd)
@@ -85,7 +99,10 @@ func TestKillTakesTheWholeTree(t *testing.T) {
 		}
 	})
 
-	if err := procgroup.Kill(cmd); err != nil {
+	if role == "leaver" {
+		_ = cmd.Wait()
+	}
+	if err := procgroup.Kill(cmd); err != nil && role == "parent" {
 		t.Errorf("Kill: %v", err)
 	}
 	_ = cmd.Wait()

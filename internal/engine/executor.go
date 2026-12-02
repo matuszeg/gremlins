@@ -37,7 +37,6 @@ import (
 	"github.com/go-gremlins/gremlins/internal/engine/workerpool"
 	"github.com/go-gremlins/gremlins/internal/gomodule"
 	"github.com/go-gremlins/gremlins/internal/log"
-	"github.com/go-gremlins/gremlins/internal/memlimit"
 	"github.com/go-gremlins/gremlins/internal/mutator"
 	"github.com/go-gremlins/gremlins/internal/procgroup"
 )
@@ -122,12 +121,9 @@ type MutantExecutorDealer struct {
 	schemataBuildTimeout time.Duration
 	dryRun               bool
 	testCPU              int
-	// testMemoryLimit caps the address space of every test process the
-	// dealer's executors and schema preparation start.
-	testMemoryLimit memlimit.Limit
-	// limitWarning is shared by every copy of the dealer, so that it warns
-	// once per run.
-	limitWarning *memoryLimitWarning
+	// testMemoryLimit caps the resident memory of each mutant's test run, in
+	// bytes; zero is none.
+	testMemoryLimit uint64
 	// overlays is shared by every copy of the dealer, so each worker's
 	// overlay file for a schema build is written once per run, not once per
 	// mutant.
@@ -272,7 +268,6 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 	}
 
 	jd.testMemoryLimit = testMemoryLimit()
-	jd.limitWarning = newMemoryLimitWarning(configuration.Get[string](configuration.UnleashTestMemoryLimitKey), jd.testMemoryLimit)
 
 	for _, opt := range opts {
 		jd = opt(jd)
@@ -336,23 +331,11 @@ func schemataBuildTimeout() time.Duration {
 	return d
 }
 
-// TestMemoryLimit reads --test-memory-limit: the cap on the address space of
-// each test process a run starts, zero for none.
-func TestMemoryLimit() (memlimit.Limit, error) {
-	raw := configuration.Get[string](configuration.UnleashTestMemoryLimitKey)
-	l, err := memlimit.Parse(raw)
-	if err != nil {
-		return 0, fmt.Errorf("%s (--test-memory-limit): %w", configuration.UnleashTestMemoryLimitKey, err)
-	}
-
-	return l, nil
-}
-
 // testMemoryLimit is TestMemoryLimit for the dealer, which has no error to
 // return: cmd/unleash refuses a malformed value before a dealer is made, so
 // one reaching here is reported and the run goes uncapped, as it would
 // without the flag.
-func testMemoryLimit() memlimit.Limit {
+func testMemoryLimit() uint64 {
 	l, err := TestMemoryLimit()
 	if err != nil {
 		log.Errorf("%v; running test processes without a memory limit\n", err)
@@ -413,7 +396,6 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 		testExecutionTime: m.testExecutionTime,
 		compileAllowance:  m.compileAllowance,
 		testMemoryLimit:   m.testMemoryLimit,
-		limitWarning:      m.limitWarning,
 		runCtx:            runCtx,
 	}
 
@@ -439,8 +421,7 @@ type mutantExecutor struct {
 	buildTags         string
 	testExecutionTime time.Duration
 	compileAllowance  time.Duration
-	testMemoryLimit   memlimit.Limit
-	limitWarning      *memoryLimitWarning
+	testMemoryLimit   uint64
 	dryRun            bool
 	testCPU           int
 }
@@ -586,7 +567,7 @@ type testSelection struct {
 // whole suites of the packages it settled on: never wrong, only slow.
 func (s testSelection) forMutant(pkg string, pos token.Position) (testRun, []string) {
 	pkgs := []string{pkg}
-	if s.crossPackage {
+	if s.crossPackage && s.dependents != nil {
 		pkgs = append(pkgs, s.dependents.Dependents(pkg)...)
 	}
 	wholeSuites := testRun{pkgs: pkgs}
@@ -625,9 +606,17 @@ func (s testSelection) forMutant(pkg string, pos token.Position) (testRun, []str
 		}
 		names = append(names, id.String())
 	}
+	// Past this, the -run pattern can exceed Windows' command-line limit, and
+	// selection saves little anyway.
+	if len(sel.tests) > maxSelectedTests {
+		return wholeSuites, nil
+	}
 
 	return sel, names
 }
+
+// maxSelectedTests caps how many test names one -run pattern lists.
+const maxSelectedTests = 100
 
 // within keeps the tests that live in one of the packages being run. Tests
 // outside them are not this run's business: without --cross-package that means
@@ -666,7 +655,14 @@ func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel
 	// Set up process group for killing entire process tree
 	procgroup.Setup(cmd)
 
-	err := run(ctx, cmd, m.testMemoryLimit)
+	used, err := run(ctx, cmd, m.testMemoryLimit)
+
+	if used > 0 {
+		log.Errorf("test run for %s ended by --test-memory-limit: it used %d MiB of %d MiB\n",
+			m.mutant.Position(), used>>20, m.testMemoryLimit>>20)
+
+		return mutator.Errored
+	}
 
 	// The run-phase watchdog is read before either deadline, because it is
 	// evidence and they are the lack of it. Two things follow from that order.
@@ -709,8 +705,6 @@ func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel
 		// safe verdict there, because NOT VIABLE would drop the mutant out of
 		// the denominator altogether.
 		if scanner.sawBuildFailure() {
-			m.noteNotViable(scanner)
-
 			return mutator.NotViable
 		}
 		// And a test binary the kernel destroyed is a third thing go folds into
@@ -725,9 +719,6 @@ func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel
 		}
 
 		status := getTestFailedStatus(exitErr.ExitCode(), scanner.sawFailedTestRun())
-		if status == mutator.NotViable {
-			m.noteNotViable(scanner)
-		}
 		if status == mutator.Errored && exitErr.ExitCode() == 1 {
 			log.Errorf("test run for %s reached no verdict: go test exited 1, but no test binary ran and failed;"+
 				" its output began: %s\n", m.mutant.Position(), scanner.firstLine())
@@ -745,14 +736,6 @@ func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel
 	}
 
 	return mutator.Lived
-}
-
-// noteNotViable hands a NOT VIABLE run to the run's memory-limit warning,
-// with what its output showed.
-func (m *mutantExecutor) noteNotViable(scanner *outputScanner) {
-	if scanner.sawOutOfMemory() {
-		m.limitWarning.note()
-	}
 }
 
 // outputScanner is an io.Writer that watches a stream for fixed markers and
@@ -774,7 +757,7 @@ type outputScanner struct {
 }
 
 // scannedMarkers are the substrings outputScanner looks for.
-var scannedMarkers = append([]string{testTimeoutMarker, buildFailureMarker}, outOfMemoryMarkers...)
+var scannedMarkers = []string{testTimeoutMarker, buildFailureMarker}
 
 // maxScannedLine bounds how much of one output line outputScanner keeps. go's
 // FAIL line for a package is "FAIL", the import path and the elapsed time, so
@@ -933,18 +916,6 @@ func (s *outputScanner) sawBuildFailure() bool {
 	return s.saw(buildFailureMarker)
 }
 
-// sawOutOfMemory reports whether the output shows a process running out of
-// memory, as one stopped by --test-memory-limit does.
-func (s *outputScanner) sawOutOfMemory() bool {
-	for _, m := range outOfMemoryMarkers {
-		if s.saw(m) {
-			return true
-		}
-	}
-
-	return false
-}
-
 // sawSignalledTestBinary reports whether go said the test binary it ran was
 // terminated by a signal — an OOM kill under a memory cap, most often. That run
 // reached no verdict, so it is neither a mutant the tests killed nor one they
@@ -1022,13 +993,14 @@ func (m *mutantExecutor) getTestArgs(sel testRun) []string {
 	return append(args, sel.pkgs...)
 }
 
-// run starts cmd with its address space capped at limit, and waits for it or
-// for ctx to end, whichever comes first, killing its process group either way.
-func run(ctx context.Context, cmd *exec.Cmd, limit memlimit.Limit) error {
-	memlimit.Wrap(cmd, limit)
+// run runs cmd until it exits or ctx is done. With a memory limit, it also
+// ends cmd once its process group uses more than that, and returns what the
+// group used then; otherwise it returns 0.
+func run(ctx context.Context, cmd *exec.Cmd, memoryLimit uint64) (uint64, error) {
 	if err := cmd.Start(); err != nil {
-		return err
+		return 0, err
 	}
+	procgroup.Track(cmd)
 
 	// Ensure cleanup happens regardless of how we exit
 	defer func() {
@@ -1041,12 +1013,24 @@ func run(ctx context.Context, cmd *exec.Cmd, limit memlimit.Limit) error {
 		}
 	}()
 
+	watchCtx, stopWatching := context.WithCancel(ctx)
+	overLimit := make(chan uint64, 1)
+	if memoryLimit > 0 && MemoryLimitEnforced {
+		go func() {
+			overLimit <- watchMemory(watchCtx, cmd.Process.Pid, memoryLimit, memoryPollInterval,
+				processGroups.of, func() { _ = procgroup.Kill(cmd) })
+		}()
+	} else {
+		overLimit <- 0
+	}
+
 	// Monitor context cancellation in parallel with process execution
 	done := make(chan error, 1)
 	go func() {
 		done <- cmd.Wait()
 	}()
 
+	var err error
 	select {
 	case <-ctx.Done():
 		// Context cancelled/timed out - kill the entire process group
@@ -1054,12 +1038,13 @@ func run(ctx context.Context, cmd *exec.Cmd, limit memlimit.Limit) error {
 		_ = procgroup.Kill(cmd)
 		// Wait for the process to actually exit
 		<-done
-
-		return ctx.Err()
-	case err := <-done:
+		err = ctx.Err()
+	case err = <-done:
 		// Process completed normally
-		return err
 	}
+	stopWatching()
+
+	return <-overLimit, err
 }
 
 // getTestFailedStatus maps a non-zero exit status to a verdict. It is reached

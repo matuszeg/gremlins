@@ -88,7 +88,7 @@ func TestBuildAllKillsTheWholeBuildAtTheDeadline(t *testing.T) {
 	workDir := t.TempDir()
 
 	start := time.Now()
-	_, errs := schemata.BuildAll(context.Background(), modRoot, workDir, "", nil, []string{"slow"}, time.Second, 0)
+	_, errs := schemata.BuildAll(context.Background(), modRoot, workDir, "", nil, []string{"slow"}, time.Second)
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("BuildAll returned after %s with a 1s timeout and one retry", elapsed)
 	}
@@ -124,26 +124,6 @@ func TestBuildAllKillsTheWholeBuildAtTheDeadline(t *testing.T) {
 	}
 }
 
-// TestBuildAllIsCapped builds one package under a limit too small for the go
-// command to start, which fails it, and under a generous one, which builds
-// it: the limit reaches the build.
-func TestBuildAllIsCapped(t *testing.T) {
-	t.Parallel()
-	modRoot, err := filepath.Abs("testdata/twopkgs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const pkg = "twopkgs/ok"
-	b, errs := schemata.BuildAll(context.Background(), modRoot, t.TempDir(), "", nil, []string{pkg}, 5*time.Minute, 300<<20)
-	if errs[pkg] == nil || b.Binaries[pkg] != "" {
-		t.Errorf("under 300 MiB: binary %q, error %v; want no binary and an error", b.Binaries[pkg], errs[pkg])
-	}
-	b, errs = schemata.BuildAll(context.Background(), modRoot, t.TempDir(), "", nil, []string{pkg}, 5*time.Minute, 4<<30)
-	if errs[pkg] != nil || b.Binaries[pkg] == "" {
-		t.Errorf("under 4 GiB: binary %q, error %v; want a binary", b.Binaries[pkg], errs[pkg])
-	}
-}
-
 // TestBuildAllRetriesASignalledGoCommand fails a package's first build with
 // the exit of a process a signal killed, and requires it rebuilt once.
 func TestBuildAllRetriesASignalledGoCommand(t *testing.T) {
@@ -162,7 +142,7 @@ func TestBuildAllRetriesASignalledGoCommand(t *testing.T) {
 
 		return nil
 	}}
-	b, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, 0, f.build)
+	b, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, []string{pkg}, time.Minute, f.build)
 	if errs[pkg] != nil || b.Binaries[pkg] == "" {
 		t.Errorf("binary %q, error %v; want the retry to build it", b.Binaries[pkg], errs[pkg])
 	}

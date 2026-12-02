@@ -272,13 +272,6 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 		return nil
 	}
 
-	// A mutant whose run reached no verdict is a failure of the measurement, not a
-	// property of the code under test, and the thresholds below were computed
-	// without it. A gate must not pass on numbers that are missing a mutant.
-	if r.errored > 0 {
-		return execution.NewExitErr(execution.ErroredMutants)
-	}
-
 	et := configuration.Get[float64](configuration.UnleashThresholdEfficacyKey)
 	if et == 0 {
 		et = float64(configuration.Get[int](configuration.UnleashThresholdEfficacyKey))
@@ -293,8 +286,52 @@ func (r *reportStatus) assess(tEfficacy, rCoverage float64) error {
 	if ct > 0 && rCoverage < ct {
 		return execution.NewExitErr(execution.MutantCoverageThreshold)
 	}
+	failOn, err := FailOnStatuses()
+	if err != nil {
+		return err
+	}
+	for _, st := range failOn {
+		if r.count(st) > 0 {
+			return execution.NewExitErr(execution.FailOnStatus)
+		}
+	}
 
 	return nil
+}
+
+// failOnValues are the statuses --fail-on accepts, by name.
+var failOnValues = map[string]mutator.Status{
+	"timed-out": mutator.TimedOut,
+	"errored":   mutator.Errored,
+}
+
+// FailOnStatuses returns the statuses listed in --fail-on, which fail the run
+// when any mutant ends in one of them.
+func FailOnStatuses() ([]mutator.Status, error) {
+	var out []mutator.Status
+	for _, v := range strings.Split(configuration.Get[string](configuration.UnleashFailOnKey), ",") {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		st, ok := failOnValues[v]
+		if !ok {
+			return nil, fmt.Errorf("--fail-on: unknown status %q, want timed-out or errored", v)
+		}
+		out = append(out, st)
+	}
+
+	return out, nil
+}
+
+// count is how many mutants ended in st. timed-out counts both timeouts: the
+// run's backstop (TIMED OUT) and the test binary's own -timeout (RUN TIMED OUT).
+func (r *reportStatus) count(st mutator.Status) int {
+	if st == mutator.TimedOut {
+		return r.timedOut + r.runTimedOut
+	}
+
+	return r.errored
 }
 
 // Do generates the report of the Results received.
