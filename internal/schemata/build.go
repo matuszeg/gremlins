@@ -76,7 +76,7 @@ type Build struct {
 // files RewritePackage returned for it, keyed by absolute path under modRoot
 // -- and compiles the test binary of every package in testPkgs in the copy
 // with `go test -c -overlay`, which lays the rewritten files over the copy's,
-// at most runtime.NumCPU() at a time, all within timeout (a path listed
+// at most runtime.GOMAXPROCS(0) at a time, all within timeout (a path listed
 // twice is built once). A package whose build was cut off -- by timeout or
 // a signal -- is built once more, at most half as many
 // at a time, within a fresh timeout; a package whose source does not compile
@@ -200,7 +200,7 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	// more go, at half the parallelism, with a fresh bound. A compile error
 	// would only recur. Once the run itself has ended, nothing built would
 	// be used, so nothing is retried and the error stays the run's.
-	first := round(todo, runtime.NumCPU())
+	first := round(todo, runtime.GOMAXPROCS(0))
 	var retry []string
 	for _, p := range slices.Sorted(maps.Keys(first)) {
 		err := first[p]
@@ -217,7 +217,7 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 		return b, errs
 	}
 	log.Infof("schemata: rebuilding %d packages whose build was cut off\n", len(retry))
-	for p, err := range round(retry, max(1, runtime.NumCPU()/2)) {
+	for p, err := range round(retry, max(1, runtime.GOMAXPROCS(0)/2)) {
 		if ctx.Err() != nil {
 			errs[p] = err
 

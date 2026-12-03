@@ -228,13 +228,13 @@ func TestBuildAllNetsAKilledBuildThatFailsAgain(t *testing.T) {
 }
 
 // TestBuildAllRetriesAtHalfParallelism cuts off the first build of more
-// packages than there are CPUs, and requires the retries to run at most half
+// packages than GOMAXPROCS, and requires the retries to run at most half
 // as many at once as the first builds may.
 func TestBuildAllRetriesAtHalfParallelism(t *testing.T) {
 	t.Parallel()
 	mod := twoPkgsModule(t)
 	var pkgs []string
-	for i := range 2 * runtime.NumCPU() {
+	for i := range 2 * runtime.GOMAXPROCS(0) {
 		pkgs = append(pkgs, fmt.Sprintf("twopkgs/p%d", i))
 	}
 	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, call int) error {
@@ -246,13 +246,38 @@ func TestBuildAllRetriesAtHalfParallelism(t *testing.T) {
 		return errors.New("exit status 1\nno such package")
 	}}
 	schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, pkgs, time.Minute, f.build)
-	if got, want := f.maxRunning[2], max(1, runtime.NumCPU()/2); got > want {
+	if got, want := f.maxRunning[2], max(1, runtime.GOMAXPROCS(0)/2); got > want {
 		t.Errorf("%d retries ran at once, want at most %d", got, want)
 	}
 	for _, p := range pkgs {
 		if c := f.callsOf(p); c != 2 {
 			t.Errorf("%s built %d times, want 2", p, c)
 		}
+	}
+}
+
+// TestBuildAllBuildsAsManyAtOnceAsGOMAXPROCS lowers GOMAXPROCS and requires
+// the builds to follow it rather than the machine's CPU count: each build is
+// a go command running compilers of its own, and a run told to use fewer
+// CPUs -- by GOMAXPROCS, or by a container's CPU limit, which sets it -- is
+// usually one with less memory too. Not parallel: GOMAXPROCS is global.
+//
+//nolint:paralleltest // it changes GOMAXPROCS for the whole binary
+func TestBuildAllBuildsAsManyAtOnceAsGOMAXPROCS(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	mod := twoPkgsModule(t)
+	var pkgs []string
+	for i := range 8 {
+		pkgs = append(pkgs, fmt.Sprintf("twopkgs/p%d", i))
+	}
+	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, _ int) error {
+		_ = slowFor(ctx, pkg, 20*time.Millisecond)
+
+		return errors.New("exit status 1\nno such package")
+	}}
+	schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", nil, pkgs, time.Minute, f.build)
+	if got := f.maxRunning[1]; got != 2 {
+		t.Errorf("%d builds ran at once, want 2 (GOMAXPROCS)", got)
 	}
 }
 
