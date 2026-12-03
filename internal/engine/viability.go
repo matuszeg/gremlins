@@ -118,7 +118,7 @@ func NewTypeViability(dir, tags string) *TypeViability {
 // token at that position so a mutation can be applied in place.
 //
 // A nil *viabilityPackage in the cache means "this directory cannot be
-// checked", which is a permanent answer for the run and always yields viable.
+// checked", which always yields viable, and which a reload would answer again.
 type viabilityPackage struct {
 	path     string
 	fset     *token.FileSet
@@ -185,14 +185,19 @@ func (v *TypeViability) Viable(pos token.Position, mutated token.Token) bool {
 	return pkg.typeChecks()
 }
 
-// packageFor returns the loaded package owning file, loading it on first ask.
-// It returns nil — cached, so the cost is paid once — when the file's package
-// cannot be used as an oracle.
+// packageFor returns the loaded package owning file, loading it unless it is
+// the package the last call returned. It returns nil — cached like a package —
+// when the file's package cannot be used as an oracle.
 func (v *TypeViability) packageFor(file string) *viabilityPackage {
 	dir := filepath.Dir(file)
 	if pkg, ok := v.packages[dir]; ok {
 		return pkg
 	}
+	// Only the package asked about is kept. Each one pins its whole
+	// dependency graph, syntax and types, and the engine walks the module one
+	// directory at a time, so a cache of every package grows with the module
+	// (7.75 GB on 260 packages) to save reloads that hardly ever happen.
+	clear(v.packages)
 	pkg := v.load(dir, file)
 	v.packages[dir] = pkg
 
