@@ -200,10 +200,10 @@ func TestCombineRuns(t *testing.T) {
 	}
 }
 
-// TestOverlayCacheRemembersAFailure checks that a worker copy whose overlay
+// TestOverlayCacheRemembersAFailure checks that a module root whose overlay
 // cannot be written is not retried for each mutant: the second ask returns
-// the first's error and touches nothing, while another worker copy, whose
-// root is another key, is still tried. The failure here is a temp directory
+// the first's error and touches nothing, while another root, which is another
+// key, is still tried. The failure here is a temp directory
 // whose path has whitespace, which cannot go in GOFLAGS.
 func TestOverlayCacheRemembersAFailure(t *testing.T) {
 	t.Parallel()
@@ -215,7 +215,7 @@ func TestOverlayCacheRemembersAFailure(t *testing.T) {
 	build := &schemata.Build{Src: t.TempDir(), Rewritten: []string{"a.go"}}
 	c := newOverlayCache()
 
-	_, first := c.get(build, "/copy/one", spaced)
+	_, first := c.get(build, "/mod/one", spaced)
 	if first == nil || !strings.Contains(first.Error(), "whitespace") {
 		t.Fatalf("first get error = %v, want the whitespace error", first)
 	}
@@ -224,14 +224,14 @@ func TestOverlayCacheRemembersAFailure(t *testing.T) {
 	if err := os.RemoveAll(spaced); err != nil {
 		t.Fatal(err)
 	}
-	if _, second := c.get(build, "/copy/one", spaced); !errors.Is(second, first) {
+	if _, second := c.get(build, "/mod/one", spaced); !errors.Is(second, first) {
 		t.Errorf("second get error = %v, want the first's, %v", second, first)
 	}
-	path, err := c.get(build, "/copy/two", good)
+	path, err := c.get(build, "/mod/two", good)
 	if err != nil {
-		t.Fatalf("another worker copy: %v", err)
+		t.Fatalf("another root: %v", err)
 	}
-	if again, _ := c.get(build, "/copy/two", good); again != path {
+	if again, _ := c.get(build, "/mod/two", good); again != path {
 		t.Errorf("a cached overlay changed: %q then %q", path, again)
 	}
 }

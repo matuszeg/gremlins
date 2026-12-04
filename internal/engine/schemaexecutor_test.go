@@ -72,7 +72,7 @@ type schemaFixture struct {
 }
 
 // buildSchemaFixture discovers the mutants of the calc package, rewrites it
-// and builds the test binaries of calc, use and gorun from the schema copy;
+// and builds the test binaries of calc, use and gorun in the module;
 // notest, which has no test files, is built too and has none.
 func buildSchemaFixture(t *testing.T) schemaFixture {
 	t.Helper()
@@ -151,11 +151,12 @@ func buildSchemaFixture(t *testing.T) schemaFixture {
 // than a second just to start and run one test.
 const schemaRunBound = "10s"
 
-// newSchemaDealer returns a dealer over fresh worker copies of the fixture
-// whose test timeout is schemaRunBound, with extra configuration set.
+// newSchemaDealer returns a dealer over the fixture with a fresh work
+// directory, whose test timeout is schemaRunBound, with extra configuration
+// set.
 func newSchemaDealer(t *testing.T, fx schemaFixture, set map[string]any, opts ...engine.ExecutorDealerOption) (*engine.MutantExecutorDealer, workdir.Dealer) {
 	t.Helper()
-	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(fx.mod.Root))
+	wdd := workdir.NewCachedDealer(t.TempDir())
 	t.Cleanup(wdd.Clean)
 	// Floor and ceiling both, since the coefficient alone would give 5s.
 	cfg := map[string]any{configuration.UnleashTimeoutMinKey: schemaRunBound, configuration.UnleashTimeoutMaxKey: schemaRunBound}
@@ -233,7 +234,7 @@ func TestSchemaExecutor(t *testing.T) {
 	t.Run("cancel_bounds_output_drain", func(t *testing.T) { testSchemaCancelBoundsOutputDrain(t, fx) })
 	t.Run("concurrent_workers_isolated", func(t *testing.T) { testSchemaConcurrentWorkersIsolated(t, fx) })
 	t.Run("combine", func(t *testing.T) { testSchemaCombine(t, fx) })
-	t.Run("shared_directory_detected", func(t *testing.T) { testSchemaSharedDirectoryIsDetected(t, fx) })
+	t.Run("workers_share_the_module", func(t *testing.T) { testSchemaWorkersShareTheModule(t, fx) })
 }
 
 // substExec records every command and runs, in place of each binary scripts
@@ -362,8 +363,8 @@ func testSchemaVerdicts(t *testing.T, fx schemaFixture) {
 			want: mutator.Lived,
 		},
 		// gorun's test runs go run from the directory runtime.Caller names
-		// in the binary: the build copy, which the worker's overlay must
-		// cover too, or the program is built without the mutant.
+		// in the binary, the module's own, which the overlay must cover, or
+		// the program is built without the mutant.
 		"killed_through_go_run_in_caller_dir": {
 			key: "Unused/ARITHMETIC_BASE",
 			set: map[string]any{
@@ -395,14 +396,15 @@ func testSchemaVerdicts(t *testing.T, fx schemaFixture) {
 				t.Errorf("status = %s, want %s", got.Status(), tc.want)
 			}
 			if got.applyCalled {
-				t.Error("the schema executor applied the mutation to the worker copy")
+				t.Error("the schema executor applied the mutation")
 			}
 		})
 	}
 }
 
-// testSchemaInvocation checks the command the executor runs: flags, directory,
-// environment, overlay, a stale reach file cleared, the worker copy untouched.
+// testSchemaInvocation checks the command the executor runs: flags, the
+// package's own directory in the module, environment, overlay, a stale reach
+// file cleared, the module untouched.
 func testSchemaInvocation(t *testing.T, fx schemaFixture) {
 	t.Parallel()
 	rec := &cmdRecorder{}
@@ -413,17 +415,11 @@ func testSchemaInvocation(t *testing.T, fx schemaFixture) {
 			tests:  []coverage.TestID{{Pkg: calcPkg, Name: "TestAdd"}, {Pkg: calcPkg, Name: "TestScale"}},
 		}))
 	w := workerpool.NewWorker(3, "w")
-	root, err := wdd.Copy("w-3")
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(filepath.Join(root, "calc", "calc.go")) //nolint:gosec // G304: test code reading its worker copy
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := fx.mod.Root
+	before := gomodule.TakeSnapshot(root)
 	fm := fx.muts["Unused/ARITHMETIC_BASE"]
-	// The reach file sits outside every module copy, named for the worker
-	// and the mutant, so no test walking its tree can see it.
+	// The reach file sits outside the module, named for the worker and the
+	// mutant, so no test walking its tree can see it.
 	reach := filepath.Join(wdd.WorkDir(), "schemata-reached-w-3-"+strconv.Itoa(fm.id))
 	if err := os.WriteFile(reach, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -443,7 +439,7 @@ func testSchemaInvocation(t *testing.T, fx schemaFixture) {
 	}
 	_ = filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
 		if err == nil && strings.Contains(filepath.Base(path), "reached") {
-			t.Errorf("reach file %s in the worker copy", path)
+			t.Errorf("reach file %s in the module", path)
 		}
 
 		return err
@@ -495,12 +491,8 @@ func testSchemaInvocation(t *testing.T, fx schemaFixture) {
 	if len(want) == 0 || !maps.Equal(o.Replace, want) {
 		t.Errorf("overlay = %v, want %v", o.Replace, want)
 	}
-	after, err := os.ReadFile(filepath.Join(root, "calc", "calc.go")) //nolint:gosec // G304: test code reading its worker copy
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) {
-		t.Error("the worker copy's source changed")
+	if changed := before.Changed(gomodule.TakeSnapshot(root)); len(changed) != 0 {
+		t.Errorf("the runs changed the module: %v", changed)
 	}
 }
 
@@ -678,41 +670,43 @@ func runConcurrently(t *testing.T, d *engine.MutantExecutorDealer, fx schemaFixt
 	return got
 }
 
-// sharedDealer deals one working directory to every worker, as a broken
-// isolation would.
-type sharedDealer struct {
-	workdir.Dealer
-	dir string
-}
-
-func (s sharedDealer) Get(string) (string, error)  { return s.dir, nil }
-func (s sharedDealer) Copy(string) (string, error) { return s.dir, nil }
-
-// testSchemaSharedDirectoryIsDetected holds the isolation test to its claim:
-// with two workers dealt one directory, the fixture's TestAlone probe sees
-// the other's marker, and a mutant whose verdict is otherwise NOT COVERED
-// fails instead.
-func testSchemaSharedDirectoryIsDetected(t *testing.T, fx schemaFixture) {
+// testSchemaWorkersShareTheModule runs mutants on concurrent workers and
+// requires each run in the package's own directory of the module, with a
+// reach file of its own, and no copy of the module made in the work
+// directory.
+func testSchemaWorkersShareTheModule(t *testing.T, fx schemaFixture) {
 	t.Parallel()
-	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(fx.mod.Root))
-	t.Cleanup(wdd.Clean)
-	viperSet(map[string]any{configuration.UnleashTimeoutMinKey: schemaRunBound, configuration.UnleashTimeoutMaxKey: schemaRunBound})
-	dir, err := wdd.Copy("shared") // made before the workers ask, which would each make a copy
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := engine.NewExecutorDealer(fx.mod, sharedDealer{wdd, dir}, 0)
-	viperReset()
-	keys := []string{"Unused/ARITHMETIC_BASE", "Unused/INVERT_NEGATIVES"}
+	rec := &cmdRecorder{}
+	d, wdd := newSchemaDealer(t, fx, nil, engine.WithExecContext(rec.exec))
+	keys := []string{"Add/ARITHMETIC_BASE", "Scale/ARITHMETIC_BASE", "Inc/INCREMENT_DECREMENT", "Neg/INVERT_NEGATIVES"}
 
-	got := runConcurrently(t, d, fx, keys, 2)
+	got := runConcurrently(t, d, fx, keys, len(keys))
 
 	if len(got) != len(keys) {
 		t.Fatalf("statuses %v for %v", got, keys)
 	}
-	if got[keys[0]] == mutator.NotCovered && got[keys[1]] == mutator.NotCovered {
-		t.Errorf("two workers sharing a directory both got NOT COVERED: the probe sees no sharing")
+	cmds := rec.all()
+	if len(cmds) != len(keys) {
+		t.Fatalf("%d commands, want %d", len(cmds), len(keys))
 	}
+	reaches := map[string]bool{}
+	for _, cmd := range cmds {
+		if want := filepath.Join(fx.mod.Root, "calc"); cmd.Dir != want {
+			t.Errorf("dir = %s, want the module's %s", cmd.Dir, want)
+		}
+		reach, _ := envValue(cmd.Env, "GREMLINS_REACHED")
+		reaches[reach] = true
+	}
+	if len(reaches) != len(keys) {
+		t.Errorf("reach files %v, want one per run", slices.Sorted(maps.Keys(reaches)))
+	}
+	_ = filepath.WalkDir(wdd.WorkDir(), func(path string, _ os.DirEntry, err error) error {
+		if err == nil && filepath.Base(path) == "go.mod" {
+			t.Errorf("a copy of the module in the work directory: %s", path)
+		}
+
+		return err
+	})
 }
 
 // overlayPath returns the -overlay file named in env's GOFLAGS.
@@ -758,8 +752,8 @@ func TestSchemaErroredRunIsExplained(t *testing.T) {
 		muts:  map[string]fixtureMutant{"m": {id: 1, pos: token.Position{Filename: "calc.go", Line: 7, Column: 9}}},
 	}
 	const (
-		failing = `echo '=== RUN   TestAlone'; echo '--- PASS: TestAlone (0.00s)'; ` +
-			`echo '=== RUN   TestAdd'; echo '    calc_test.go:30: Add(2, 3) != 5'; echo '--- FAIL: TestAdd (0.00s)'; ` +
+		failing = `echo '=== RUN   TestScale'; echo '--- PASS: TestScale (0.00s)'; ` +
+			`echo '=== RUN   TestAdd'; echo '    calc_test.go:10: Add(2, 3) != 5'; echo '--- FAIL: TestAdd (0.00s)'; ` +
 			`echo 'stderr line' >&2; echo FAIL`
 		reach = `: > "$GREMLINS_REACHED"; `
 		// 200 numbered lines, then a failure past both bounds.
@@ -780,7 +774,7 @@ func TestSchemaErroredRunIsExplained(t *testing.T) {
 			logged: []string{
 				"calc.go:7:9", calcPkg + " exited 1",
 				"    failing: --- FAIL: TestAdd (0.00s)\n",
-				"        === RUN   TestAlone\n", "        calc_test.go:30: Add(2, 3) != 5\n", "        stderr line\n",
+				"        === RUN   TestScale\n", "        calc_test.go:10: Add(2, 3) != 5\n", "        stderr line\n",
 			},
 			// use passed: it made nothing ERRORED.
 			absent: []string{usePkg + " exited", "failing: --- PASS"},

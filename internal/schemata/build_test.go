@@ -385,9 +385,9 @@ func symlinkedDir(t *testing.T) string {
 	return link
 }
 
-// TestBuildAll builds schema copies: every package that builds has a test
-// binary running the schema, a package that does not build is reported
-// without costing the others theirs, and the original module is untouched.
+// TestBuildAll builds schemata in the module itself: every package that
+// builds has a test binary running the schema, a package that does not build
+// is reported without costing the others theirs, and the module is untouched.
 func TestBuildAll(t *testing.T) {
 	t.Parallel()
 	type pkgCase struct {
@@ -454,6 +454,9 @@ func TestBuildAll(t *testing.T) {
 
 			if after := snapshot(t, modRoot); !maps.Equal(before, after) {
 				t.Error("BuildAll changed the original module")
+			}
+			if b.Dir != modRoot {
+				t.Errorf("Dir = %s, want the module root %s", b.Dir, modRoot)
 			}
 			slices.Sort(wantRewritten)
 			if !slices.Equal(b.Rewritten, wantRewritten) {

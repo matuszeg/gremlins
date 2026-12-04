@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -247,21 +248,18 @@ func TestSchemaNullRun(t *testing.T) {
 	})
 
 	t.Run("overlay", func(t *testing.T) {
-		// The null run, in a copy of the module, gets the overlay a mutant's
-		// run gets in its worker copy: a test running the go command builds
-		// the schema source in both. It runs in the copy, never in the
-		// user's tree, so a test writing into its directory changes nothing
-		// there.
+		// The null run, in the package's directory of the module, gets the
+		// overlay a mutant's run gets: a test running the go command builds
+		// the schema source in both.
 		out := filepath.Join(t.TempDir(), "out")
-		bin := writeScript(t, `{ pwd; env; } > `+out+`; : > written.txt`)
-		// The work directory is reached through a symlink, as macOS's TMPDIR
-		// is: the run must still be in the copy as named, which is where the
-		// overlay's keys are.
-		root, work := t.TempDir(), symlinkTo(t, t.TempDir())
+		bin := writeScript(t, `{ pwd; env; } > `+out)
+		// The module is reached through a symlink, as macOS's TMPDIR is: the
+		// run must still be in it as named, which is where the overlay's
+		// keys are.
+		root, work := symlinkTo(t, t.TempDir()), t.TempDir()
 		d := dealer
 		d.mod = gomodule.GoModule{Name: "m", Root: root}
-		wdd := workdir.NewCachedDealer(work, workdir.WithSource(root))
-		d.wdDealer = wdd
+		d.wdDealer = workdir.NewCachedDealer(work)
 		build := &schemata.Build{
 			Dir: filepath.Join(work, "schemata"), Src: filepath.Join(work, "schema"),
 			Rewritten: []string{"a.go", filepath.Join("p", "b.go")},
@@ -277,16 +275,9 @@ func TestSchemaNullRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		copyRoot, err := wdd.Copy(nullCopyID)
-		if err != nil {
-			t.Fatal(err)
-		}
 		lines := strings.Split(string(raw), "\n")
-		if want := filepath.Join(copyRoot, "p"); lines[0] != want {
-			t.Errorf("null run dir = %s, want %s in the copy", lines[0], want)
-		}
-		if _, err := os.Stat(filepath.Join(pkgDir, "written.txt")); !os.IsNotExist(err) {
-			t.Errorf("the null run wrote into the module tree: %v", err)
+		if lines[0] != pkgDir {
+			t.Errorf("null run dir = %s, want the package's %s", lines[0], pkgDir)
 		}
 		var overlay string
 		for _, l := range lines {
@@ -310,14 +301,37 @@ func TestSchemaNullRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := map[string]string{
-			filepath.Join(copyRoot, "a.go"):      filepath.Join(build.Src, "a.go"),
-			filepath.Join(copyRoot, "p", "b.go"): filepath.Join(build.Src, "p", "b.go"),
-			// The build copy, which runtime.Caller names in the binary.
+			filepath.Join(root, "a.go"):      filepath.Join(build.Src, "a.go"),
+			filepath.Join(root, "p", "b.go"): filepath.Join(build.Src, "p", "b.go"),
+			// The build's directory, which runtime.Caller names in the binary.
 			filepath.Join(build.Dir, "a.go"):      filepath.Join(build.Src, "a.go"),
 			filepath.Join(build.Dir, "p", "b.go"): filepath.Join(build.Src, "p", "b.go"),
 		}
 		if !maps.Equal(o.Replace, want) {
 			t.Errorf("overlay = %v, want %v", o.Replace, want)
+		}
+	})
+
+	t.Run("outside_the_module", func(t *testing.T) {
+		// A directory beside the module is no package of it: the binary does
+		// not run, and the error says nothing about its tests.
+		ran := filepath.Join(t.TempDir(), "ran")
+		bin := writeScript(t, `: > `+ran)
+		parent := t.TempDir()
+		root := filepath.Join(parent, "mod")
+		d := dealer
+		d.mod = gomodule.GoModule{Name: "m", Root: root}
+		for _, dir := range []string{root, filepath.Join(parent, "other")} {
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := d.schemaNullRun(context.Background(), t.TempDir(), schemaTargets{})(&schemata.Build{}, bin, filepath.Join(parent, "other"))
+		if !errors.Is(err, schemata.ErrNoNullRun) || !strings.Contains(err.Error(), "is not under the module root") {
+			t.Errorf("err = %v, want ErrNoNullRun for a directory outside the module", err)
+		}
+		if _, err := os.Stat(ran); !os.IsNotExist(err) {
+			t.Errorf("the binary ran: %v", err)
 		}
 	})
 
@@ -336,14 +350,20 @@ func TestSchemaNullRun(t *testing.T) {
 	})
 }
 
-// TestSchemaNullRunLeavesTheModuleTree prepares the nullcopy fixture, whose
-// test writes out.txt into its working directory, and requires the fixture
-// to hold no out.txt afterwards: the null run executes in a copy.
+// TestSchemaNullRunRunsInTheModule prepares a copy of the nullrun fixture,
+// whose test writes out.txt into its working directory, from a relative
+// target, and requires out.txt in the module's own w directory afterwards:
+// the null run executes in the module, not in a copy of it, and the build
+// leaves the module's source as it was.
 //
 // It is not parallel: it changes the working directory, as the CLI's
 // relative target does.
-func TestSchemaNullRunLeavesTheModuleTree(t *testing.T) {
-	t.Chdir(filepath.Join("testdata", "nullcopy"))
+func TestSchemaNullRunRunsInTheModule(t *testing.T) {
+	modDir := t.TempDir()
+	if err := os.CopyFS(modDir, os.DirFS(filepath.Join("testdata", "nullrun"))); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(modDir)
 	mod, err := gomodule.Init("./w")
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +375,7 @@ func TestSchemaNullRunLeavesTheModuleTree(t *testing.T) {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("the fixture already holds %s: %v", out, err)
 	}
-	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(mod.Root))
+	wdd := workdir.NewCachedDealer(t.TempDir())
 	defer wdd.Clean()
 	d := NewExecutorDealer(mod, wdd, time.Second)
 	abs, err := absModule(mod)
@@ -377,7 +397,7 @@ func TestSchemaNullRunLeavesTheModuleTree(t *testing.T) {
 	var runnable []mutator.Mutator
 	ast.Inspect(file, func(n ast.Node) bool {
 		if node, ok := NewTokenNode(n); ok && node.Tok() == token.ADD {
-			m := NewTokenMutant("nullcopy/w", set, file, node)
+			m := NewTokenMutant("nullrun/w", set, file, node)
 			m.SetType(mutator.ArithmeticBase)
 			m.SetStatus(mutator.Runnable)
 			runnable = append(runnable, m)
@@ -397,9 +417,15 @@ func TestSchemaNullRunLeavesTheModuleTree(t *testing.T) {
 	if len(plan.Placed) != 1 {
 		t.Fatalf("plan %+v, want Add's mutant placed (its null run passed)", plan)
 	}
-	if _, err := os.Stat(out); !os.IsNotExist(err) {
-		_ = os.Remove(out)
-		t.Errorf("the null run wrote %s into the module tree: %v", out, err)
+	if _, err := os.Stat(out); err != nil {
+		t.Errorf("the null run did not run in the module's w: %v", err)
+	}
+	after, err := os.ReadFile(filepath.Join("w", "w.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(src) {
+		t.Errorf("the module's w.go changed:\n%s", after)
 	}
 }
 
@@ -443,10 +469,9 @@ func testNullRunInvocation(t *testing.T, d MutantExecutorDealer) {
 // wdStub is a workdir.Dealer over one directory.
 type wdStub struct{ dir string }
 
-func (w wdStub) Get(string) (string, error)  { return w.dir, nil }
-func (w wdStub) Copy(string) (string, error) { return w.dir, nil }
-func (wdStub) Clean()                        {}
-func (w wdStub) WorkDir() string             { return w.dir }
+func (w wdStub) Get(string) (string, error) { return w.dir, nil }
+func (wdStub) Clean()                       {}
+func (w wdStub) WorkDir() string            { return w.dir }
 
 // TestSchemaFallbacksAreCountedAndLogged checks that a mutant the schema
 // executor hands to the legacy path is counted and named in the log.

@@ -63,17 +63,17 @@ type Plan struct {
 
 // NullRunFunc runs the test binary bin of build b once, with no mutant
 // selected, for the package whose directory in the original module is pkgDir.
-// It runs the binary where a worker would, in a copy of that directory: never
-// in the original module, which Prepare does not write to. b is the build bin
-// belongs to, for the overlay a test running the go command needs to see the
+// It runs the binary where a worker would, in that directory, with the
+// overlay a worker's run gets: Prepare itself writes nothing into the module.
+// b is the build bin belongs to, for the overlay a test running the go command needs to see the
 // source the binary was built from.
 type NullRunFunc func(b *Build, bin, pkgDir string) error
 
 // nullFailed prefixes the reason of a mutant netted by a failing null run.
 const nullFailed = "null-mutant run failed: "
 
-// ErrNoNullRun marks a NullRunFunc error from before the binary ran: no copy
-// to run it in, no overlay. It says nothing about the tests, so the package's
+// ErrNoNullRun marks a NullRunFunc error from before the binary ran: no
+// directory to run it in, no overlay. It says nothing about the tests, so the package's
 // mutants take the per-mutant path rather than being read as having red tests.
 var ErrNoNullRun = errors.New("no null run")
 
@@ -98,8 +98,8 @@ func NoVerdict(reason string) bool {
 // not this one build of every package. One with no test files has none,
 // and is no failure: its run passes without reach. Each binary then runs
 // once without a mutant selected through nullRun,
-// given the package's directory in mod -- the original source, which nullRun
-// runs a copy of, as a worker does -- and once more if that fails.
+// given the package's directory in mod, where it runs as a worker's run does
+// -- and once more if that fails.
 //
 // A mutant is netted when it maps to no operator in the loaded source, when
 // the rewrite drops its site, when testPkgs names no package for its package,

@@ -264,7 +264,7 @@ func runParityWith(t *testing.T, mod gomodule.GoModule, prof coverage.Profile, w
 	viperSet(settings)
 	defer viperReset()
 
-	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(mod.Root))
+	wdd := workdir.NewCachedDealer(t.TempDir())
 	defer wdd.Clean()
 	d := engine.NewExecutorDealer(mod, wdd, time.Second, opts...)
 	var calls atomic.Int32
@@ -583,7 +583,7 @@ func TestSchemataBuildTimeoutReachesPrepare(t *testing.T) {
 			maps.Copy(settings, tc.settings)
 			viperSet(settings)
 			defer viperReset()
-			wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(mod.Root))
+			wdd := workdir.NewCachedDealer(t.TempDir())
 			defer wdd.Clean()
 			d := engine.NewExecutorDealer(mod, wdd, time.Second)
 			var gotAllowance, gotBuild time.Duration
@@ -605,5 +605,74 @@ func TestSchemataBuildTimeoutReachesPrepare(t *testing.T) {
 				t.Errorf("Prepare got allowance %s, build timeout %s; want %s, %s", gotAllowance, gotBuild, tc.wantAllowance, tc.wantBuild)
 			}
 		})
+	}
+}
+
+// TestSchemataTestsReadOutsideTheModule runs --schemata over a module whose
+// test reads a file beside the module, not in it, through the path
+// runtime.Caller gives its own source file and through a path relative to its
+// package directory. Both resolve only in the user's checkout, so the schema
+// binaries must run there: the mutant is KILLED through the schemata path, as
+// it is without schemata, and the run writes nothing into the module.
+func TestSchemataTestsReadOutsideTheModule(t *testing.T) {
+	repo := t.TempDir()
+	modRoot := filepath.Join(repo, "mod")
+	files := map[string]string{
+		"mod/go.mod":     "module outside\n\ngo 1.21\n",
+		"mod/pkg/add.go": "package pkg\n\nfunc Add(a, b int) int { return a + b }\n",
+		"mod/pkg/add_test.go": `package pkg
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	for _, path := range []string{
+		filepath.Join(filepath.Dir(file), "..", "..", "outside", "sum.txt"),
+		filepath.Join("..", "..", "outside", "sum.txt"),
+	} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.TrimSpace(string(b)); want != "5" || Add(2, 3) != 5 {
+			t.Fatalf("Add(2, 3) = %d, want %s", Add(2, 3), want)
+		}
+	}
+}
+`,
+		"outside/sum.txt": "5\n",
+	}
+	for name, content := range files {
+		path := filepath.Join(repo, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mod := gomodule.GoModule{Name: "outside", Root: modRoot, CallingDir: "."}
+	prof := parityProfile(t, mod)
+	before := gomodule.TakeSnapshot(modRoot)
+
+	got, res, _ := runParity(t, mod, prof, true)
+	want := map[string]mutator.Status{"pkg/add.go:3:35 ARITHMETIC_BASE": mutator.Killed}
+	if !maps.Equal(got, want) {
+		t.Errorf("statuses = %v, want %v", got, want)
+	}
+	if res.Schemata == nil {
+		t.Fatal("no schemata summary")
+	}
+	if want := (report.SchemataSummary{Placed: 1}); *res.Schemata != want {
+		t.Errorf("schemata summary = %+v, want %+v", *res.Schemata, want)
+	}
+	if changed := before.Changed(gomodule.TakeSnapshot(modRoot)); len(changed) != 0 {
+		t.Errorf("the run changed the module: %v", changed)
 	}
 }

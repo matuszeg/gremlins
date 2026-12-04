@@ -262,7 +262,7 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 	}
 	guardWorkers(before.Changed(gomodule.TakeSnapshot(mod.Root, workDir)))
 
-	wdDealer := workdir.NewCachedDealer(workDir, workdir.WithSource(mod.Root))
+	wdDealer := workdir.NewCachedDealer(workDir)
 	defer wdDealer.Clean()
 
 	jDealer := engine.NewExecutorDealer(mod, wdDealer, cProfile.Elapsed, opts...)

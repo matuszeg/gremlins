@@ -546,9 +546,10 @@ GREMLINS_SCHEMATA_KEEP=/tmp/schemata gremlins unleash
 
 The switch between mutants travels in the environment. A test that starts a child process with an explicit
 environment runs that child with no mutant active and without recording that the mutant's code ran, and a test
-that clears its own environment before the mutant's code first runs loses that record. A test that
-writes next to its own source file, located through `runtime.Caller`, writes into the directory the test
-binaries were built in, which every worker shares; without schemata each worker has its own copy.
+that clears its own environment before the mutant's code first runs loses that record. The test binaries
+are built and run in the module itself, as without schemata, so a test that reads a file outside the module
+finds it; the rewritten source is laid over the module's files without writing them. Every worker shares the
+module, so when the unmutated tests write into it, Gremlins runs one mutant at a time.
 
 To go back to one build per mutant, use the flag, the `unleash.schemata` key in `.gremlins.yaml`, or the
 `GREMLINS_UNLEASH_SCHEMATA` environment variable:
