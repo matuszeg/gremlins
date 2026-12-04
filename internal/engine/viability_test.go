@@ -341,7 +341,7 @@ func goBuild(dir, overlay string) (string, error) {
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
-	cmd := exec.Command("go", append(args, "./...")...)
+	cmd := exec.Command("go", append(args, "./...")...) //nolint:gosec // the arguments are fixed by this test
 	cmd.Dir = dir
 	// The overlay's keys are absolute paths: keep the go command from
 	// resolving symlinks in dir.
