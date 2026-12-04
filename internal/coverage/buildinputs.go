@@ -22,12 +22,15 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"golang.org/x/mod/modfile"
 )
 
 // buildInputsOf hashes everything the package's test binary is built from
 // except the package itself and the dependencies it instruments: the source of
-// every other dependency somebody could edit, the module's requirements and
-// every main module's go.mod, the set of packages linked, the toolchain, the
+// every other dependency somebody could edit, the version and checksum of
+// every module outside the main modules that the binary links, the go, toolchain
+// and godebug lines of every main module's go.mod, the set of packages linked, the toolchain, the
 // build environment, and the flags Gremlins compiles the binary with.
 //
 // Per-test invalidation needs this, and the build ID cannot supply it. The
@@ -74,7 +77,7 @@ import (
 //
 // What is left out is left out because something else in the hash pins it.
 // GOROOT is pinned by the toolchain version. The module cache is pinned by
-// go.sum and go.work.sum, whose contents are here — and a dependency vendored or
+// each linked module's version and its checksum in go.sum or go.work.sum — and a dependency vendored or
 // replaced into a local directory is not in the module cache, so it is read like
 // any other source.
 func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
@@ -92,19 +95,29 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 	parts = append(parts, env.build...)
 	parts = append(parts, "flags\x00"+strings.Join(c.testBuildFlags(pkg), "\x00"))
 	parts = append(parts, "work\x00"+relativeTo(root, env.work))
-	for _, f := range []struct{ name, path string }{
-		{"go.mod", filepath.Join(root, "go.mod")},
-		{"go.sum", filepath.Join(root, "go.sum")},
-		{"go.work", workFile(env.work, "go.work")},
-		{"go.work.sum", workFile(env.work, "go.work.sum")},
-	} {
-		parts = append(parts, f.name+"\x00"+hashFileOrAbsent(f.path))
-	}
-	// Every main module's go.mod, the workspace members' as well as the
-	// module's own: its go and godebug lines change what the toolchain does
-	// with source that did not change.
+	parts = append(parts, "go.work\x00"+hashFileOrAbsent(workFile(env.work, "go.work")))
+	// The module's own go.mod, every workspace member's and every directory
+	// replacement's: only the lines
+	// that change what the toolchain does with source that did not change —
+	// go, toolchain and godebug. What the rest of a go.mod decides (require,
+	// replace, exclude, retract) is which version of each module is built,
+	// and that is folded in below for the modules this binary links, and for
+	// no others.
+	// The package's own module is among them: go lists the package itself.
 	for _, goMod := range listing.goMods {
-		parts = append(parts, "gomod\x00"+relativeTo(root, goMod)+"\x00"+hashFileOrAbsent(goMod))
+		parts = append(parts, "gomod\x00"+relativeTo(root, goMod)+"\x00"+goModDirectives(goMod))
+	}
+	// Each module outside the main modules that the binary links a package
+	// of, by path and version (and replacement), with the checksum the
+	// module's go.sum or go.work.sum holds for it, where one does. The module
+	// cache is content-addressed by path and version, so this pins every byte
+	// the binary is built from there.
+	// Hashing go.mod and go.sum whole did too, but it also moved with every
+	// requirement the binary does not link: a bump of one dependency re-mapped
+	// every package of the module, the ones that never import it included.
+	sums := c.moduleSums(root, env.work)
+	for _, mod := range listing.modules {
+		parts = append(parts, "module\x00"+mod+"\x00"+sums[builtVersion(mod)])
 	}
 	// Which packages are linked at all, the standard library and the module
 	// cache included. A package's initialisation runs in every test, so one
@@ -126,20 +139,93 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 	return hashOf([]byte(strings.Join(parts, "\x00"))), true
 }
 
+// absentFile is what a file that is not there hashes to.
+const absentFile = "absent"
+
 // hashFileOrAbsent hashes one file's content. Absent is a fact about the
 // module, not a failure: a module with no go.sum has nothing pinned, one built
 // without a workspace has no go.work, and saying so consistently is enough. An
 // empty path is a file there is no reason to look for.
 func hashFileOrAbsent(path string) string {
 	if path == "" {
-		return "absent"
+		return absentFile
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the module root, or the workspace go itself reports
 	if err != nil {
-		return "absent"
+		return absentFile
 	}
 
 	return hashOf(data)
+}
+
+// goModDirectives hashes the lines of a main module's go.mod that change what
+// the toolchain does with unchanged source: go (the language version each file
+// is compiled under), toolchain, and godebug. A go.mod that cannot be parsed is
+// hashed whole, which can only ever cost a hit.
+func goModDirectives(path string) string {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: a main module's go.mod, as go reports it
+	if err != nil {
+		return absentFile
+	}
+	f, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		return "whole\x00" + hashOf(data)
+	}
+	parts := []string{"go"}
+	if f.Go != nil {
+		parts = append(parts, f.Go.Version)
+	}
+	parts = append(parts, "toolchain")
+	if f.Toolchain != nil {
+		parts = append(parts, f.Toolchain.Name)
+	}
+	parts = append(parts, "godebug")
+	for _, d := range f.Godebug {
+		parts = append(parts, d.Key+"="+d.Value)
+	}
+
+	return hashOf([]byte(strings.Join(parts, "\x00")))
+}
+
+// moduleSums is the checksum of every module version go.sum and go.work.sum
+// record, keyed "path version". Read once per run. A version with no line reads
+// as the empty string, consistently, and is still pinned by its version.
+func (c *Coverage) moduleSums(root, gowork string) map[string]string {
+	if c.sums != nil {
+		return c.sums
+	}
+	sums := map[string]string{}
+	for _, path := range []string{filepath.Join(root, "go.sum"), workFile(gowork, "go.work.sum")} {
+		if path == "" {
+			continue
+		}
+		data, err := os.ReadFile(path) //nolint:gosec // G304: the module's go.sum, or the workspace's
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			// The /go.mod lines checksum a module's requirements, not its
+			// source: they decide versions, and versions are named already.
+			if len(fields) != 3 || strings.HasSuffix(fields[1], "/go.mod") {
+				continue
+			}
+			sums[fields[0]+" "+fields[1]] = fields[2]
+		}
+	}
+	c.sums = sums
+
+	return sums
+}
+
+// builtVersion is the module version a listing's module entry is built from:
+// the replacement when there is one.
+func builtVersion(mod string) string {
+	if _, replacement, replaced := strings.Cut(mod, " => "); replaced {
+		return replacement
+	}
+
+	return mod
 }
 
 // workFile is a file of the workspace GOWORK names: go.work is GOWORK itself,
@@ -204,20 +290,29 @@ type depListing struct {
 	// sorted, whichever directory it lives in.
 	linked []string
 	// goMods is the go.mod of every main module the binary links a package
-	// of, sorted.
+	// of, and of every module it links that is replaced by a directory,
+	// sorted.
 	goMods []string
-	ok     bool
+	// modules is every module outside the main modules that the binary links
+	// a package of, as "path version", followed by " => path version" when
+	// it is replaced by another module version, sorted. A module replaced by
+	// a directory is named the same way, and its directory is hashed as a
+	// dependency like any other source outside the module cache.
+	modules []string
+	ok      bool
 }
 
 // depListFormat asks for each dependency's import path, its directory,
-// whether its module is a main module, its package name, and its module's
-// go.mod. A package of the standard library has no module and reports an
-// empty third and fifth field.
+// whether its module is a main module, its package name, its module's go.mod,
+// and, for a module that is not a main module, its path and version and those
+// of its replacement. A package of the standard library has no module and
+// reports an empty third, fifth and sixth field.
 //
 // The name is what an unnamed import binds in the importing file, which a path
 // does not say: the file's import table is compared by local name (see
 // pkgPrint.Imports).
-const depListFormat = "{{.ImportPath}}\t{{.Dir}}\t{{with .Module}}{{.Main}}{{end}}\t{{.Name}}\t{{with .Module}}{{.GoMod}}{{end}}"
+const depListFormat = "{{.ImportPath}}\t{{.Dir}}\t{{with .Module}}{{.Main}}{{end}}\t{{.Name}}\t{{with .Module}}{{.GoMod}}{{end}}\t" +
+	"{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}{{end}}{{end}}"
 
 // dependencyDirs is where the source of everything this package's tests link
 // lives, minus the package's own directory and minus what the toolchain and the
@@ -276,7 +371,7 @@ func (c *Coverage) listDependencies(pkg *testPackage) depListing {
 	root := c.absRoot()
 
 	seen := map[string]struct{}{}
-	linked, goMods := map[string]bool{}, map[string]bool{}
+	linked, goMods, modules := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var deps []dependency
 	if c.pkgNames == nil {
 		c.pkgNames = map[string]string{}
@@ -288,7 +383,7 @@ func (c *Coverage) listDependencies(pkg *testPackage) depListing {
 		if len(fields) < 2 {
 			continue
 		}
-		fields = append(fields, "", "", "")
+		fields = append(fields, "", "", "", "")
 		importPath := strings.TrimSpace(strings.SplitN(fields[0], " [", 2)[0])
 		dir := strings.TrimSpace(fields[1])
 		main := strings.TrimSpace(fields[2]) == "true"
@@ -300,8 +395,15 @@ func (c *Coverage) listDependencies(pkg *testPackage) depListing {
 		if name := strings.TrimSpace(fields[3]); name != "" && importPath != "" {
 			c.pkgNames[importPath] = name
 		}
-		if goMod := strings.TrimSpace(fields[4]); main && goMod != "" {
+		// A main module's go.mod, and the go.mod of a module replaced by a
+		// directory: the go and godebug lines of both change what their
+		// unchanged source compiles to, and only a module cache's go.mod is
+		// pinned by its version.
+		if goMod := strings.TrimSpace(fields[4]); goMod != "" && (main || !under(goMod, env.modCache)) {
 			goMods[goMod] = true
+		}
+		if mod := strings.TrimSpace(fields[5]); !main && mod != "" {
+			modules[mod] = true
 		}
 		// A synthesised test package can report no directory at all.
 		if dir == "" || !filepath.IsAbs(dir) {
@@ -322,7 +424,9 @@ func (c *Coverage) listDependencies(pkg *testPackage) depListing {
 	}
 	sort.Slice(deps, func(i, j int) bool { return deps[i].name < deps[j].name })
 
-	return depListing{deps: deps, linked: sortedKeys(linked), goMods: sortedKeys(goMods), ok: true}
+	return depListing{
+		deps: deps, linked: sortedKeys(linked), goMods: sortedKeys(goMods), modules: sortedKeys(modules), ok: true,
+	}
 }
 
 // listArgs is a `go list` invocation under the build tags the test binaries

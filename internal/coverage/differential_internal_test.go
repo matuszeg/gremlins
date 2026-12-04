@@ -918,3 +918,34 @@ func TestDifferentialAnUnchangedPackageIsNotCompiled(t *testing.T) {
 		}
 	})
 }
+
+// What a go.mod decides beyond the go, toolchain and godebug lines is which
+// version of each module is built. A requirement of a module the binary does
+// not link changes nothing it is built from, so nothing is re-mapped; the go
+// line of a module replaced by a directory, which the binary does link,
+// changes what that module's unchanged source compiles to (loop variables are
+// per iteration from go 1.22), so everything is.
+func TestDifferentialModuleRequirements(t *testing.T) {
+	zmod := map[string]string{
+		"go.mod":          "module example.com/m\n\ngo 1.22\n\nrequire example.com/z v0.0.0\n\nreplace example.com/z => ./zmod\n",
+		"zmod/go.mod":     "module example.com/z\n\ngo 1.22\n",
+		"zmod/sub/sub.go": "package sub\n\nfunc Last() int {\n\tvar fs []func() int\n\tfor i := 0; i < 2; i++ {\n\t\tfs = append(fs, func() int { return i })\n\t}\n\n\treturn fs[0]()\n}\n",
+		"ymod/go.mod":     "module example.com/y\n\ngo 1.22\n",
+		"ymod/y.go":       "package y\n\nfunc Y() int {\n\treturn 1\n}\n",
+		"calc/calc.go":    diffCalc("\nimport \"example.com/z/sub\"\n", "if sub.Last() != 0 {\n\t\treturn 1\n\t}\n\treturn n * 2", "return n * 3"),
+	}
+	runDifferential(t, map[string]diffCase{
+		"a requirement nothing links": {
+			before: zmod,
+			after: map[string]string{
+				"go.mod": "module example.com/m\n\ngo 1.22\n\nrequire (\n\texample.com/y v0.0.0\n\texample.com/z v0.0.0\n)\n\n" +
+					"replace example.com/z => ./zmod\n\nreplace example.com/y => ./ymod\n",
+			},
+		},
+		"the go line of a linked directory replacement": {
+			before:   zmod,
+			after:    map[string]string{"zmod/go.mod": "module example.com/z\n\ngo 1.21\n"},
+			remapped: bothTests,
+		},
+	})
+}

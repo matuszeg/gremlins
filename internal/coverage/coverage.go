@@ -67,6 +67,7 @@ type Coverage struct {
 	env         *goEnvironment
 	dirHashes   map[string]string
 	depListings map[string]depListing
+	sums        map[string]string
 	depSources  map[string]*depSource
 	// pkgNames is each listed package's name by import path, which is what
 	// an unnamed import binds.

@@ -495,6 +495,115 @@ func TestBuildInputsChangeWithTheCompileFlags(t *testing.T) {
 	}
 }
 
+// A main module's go.mod and go.sum are read for what the binary links and
+// nothing else: the go, toolchain and godebug lines, and the version and
+// checksum of each module a linked package belongs to. A requirement or a
+// checksum of a module the binary does not link leaves the inputs where they
+// were, so a dependency bump re-maps only the packages that import it.
+func TestBuildInputsFollowOnlyTheLinkedModules(t *testing.T) {
+	t.Parallel()
+
+	const (
+		baseMod = "module example.com/p\n\ngo 1.22\n\nrequire (\n\texample.org/linked v1.0.0\n\texample.org/other v1.0.0\n)\n"
+		baseSum = "example.org/linked v1.0.0 h1:linked=\nexample.org/linked v1.0.0/go.mod h1:linkedmod=\n" +
+			"example.org/other v1.0.0 h1:other=\n"
+		linkedLine = "example.org/linked/l\t/nonexistent/modcache/example.org/linked@v1.0.0/l\tfalse\tl\t" +
+			"/nonexistent/modcache/cache/download/example.org/linked/@v/v1.0.0.mod\texample.org/linked v1.0.0"
+	)
+	inputsWith := func(goMod, goSum string, lines ...string) string {
+		t.Helper()
+
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(goMod), 0o600); err != nil {
+			t.Fatalf("cannot write the go.mod: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "go.sum"), []byte(goSum), 0o600); err != nil {
+			t.Fatalf("cannot write the go.sum: %v", err)
+		}
+		listing := strings.Join(append([]string{
+			"example.com/p\t" + root + "\ttrue\tp\t" + filepath.Join(root, "go.mod") + "\t",
+		}, lines...), "\n")
+		c := &Coverage{
+			mod: gomodule.GoModule{Name: "example.com/p", Root: root},
+			env: &goEnvironment{version: "go-fixture", root: "/nonexistent/goroot", modCache: "/nonexistent/modcache"},
+			cmdContext: func(string, ...string) *exec.Cmd {
+				return exec.Command("printf", "%s\n", listing) //nolint:gosec // a fixed program, given the test's own listing
+			},
+		}
+		sum, ok := c.buildInputsOf(&testPackage{importPath: "example.com/p", dir: root})
+		if !ok {
+			t.Fatal("buildInputsOf() failed")
+		}
+
+		return sum
+	}
+
+	plain := inputsWith(baseMod, baseSum, linkedLine)
+	same := map[string]string{
+		"a bump of a module nothing linked": inputsWith(
+			strings.Replace(baseMod, "other v1.0.0", "other v1.1.0", 1),
+			strings.Replace(baseSum, "other v1.0.0 h1:other=", "other v1.1.0 h1:other2=", 1), linkedLine),
+		"a new requirement nothing linked": inputsWith(baseMod+"require example.org/new v0.1.0\n", baseSum, linkedLine),
+		"a comment":                        inputsWith("// a note\n"+baseMod, baseSum, linkedLine),
+		"a linked module's go.mod checksum": inputsWith(baseMod,
+			strings.Replace(baseSum, "h1:linkedmod=", "h1:linkedmod2=", 1), linkedLine),
+	}
+	for name, got := range same {
+		if got != plain {
+			t.Errorf("want %s to leave the inputs alone", name)
+		}
+	}
+	// A module replaced by a directory outside the module cache: its go.mod's
+	// go line changes what its unchanged source compiles to, although the
+	// linked package does not sit at the module's root.
+	replaced := filepath.Join(t.TempDir(), "x")
+	if err := os.MkdirAll(filepath.Join(replaced, "sub"), 0o750); err != nil {
+		t.Fatalf("cannot create the replacement: %v", err)
+	}
+	replacedWith := func(goLine string) string {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(replaced, "go.mod"), []byte("module example.org/x\n\n"+goLine+"\n"), 0o600); err != nil {
+			t.Fatalf("cannot write the replacement's go.mod: %v", err)
+		}
+
+		return inputsWith(baseMod, baseSum, linkedLine, "example.org/x/sub\t"+filepath.Join(replaced, "sub")+"\tfalse\tsub\t"+
+			filepath.Join(replaced, "go.mod")+"\texample.org/x v1.0.0 => "+replaced+" ")
+	}
+	if replacedWith("go 1.21") == replacedWith("go 1.22") {
+		t.Error("want the go line of a module replaced by a directory to change the inputs")
+	}
+
+	// A replaced module is built from its replacement, so the checksum read is
+	// the replacement's.
+	forked := func(sum string) string {
+		t.Helper()
+
+		return inputsWith(baseMod, baseSum+"example.org/fork v1.0.0 "+sum+"\n", linkedLine+" => example.org/fork v1.0.0")
+	}
+	if forked("h1:fork=") == forked("h1:tampered=") {
+		t.Error("want a linked replacement's checksum to change the inputs")
+	}
+
+	moved := map[string]string{
+		"a bump of a linked module": inputsWith(baseMod, baseSum,
+			strings.ReplaceAll(linkedLine, "v1.0.0", "v1.1.0")),
+		"a linked module's checksum": inputsWith(baseMod,
+			strings.Replace(baseSum, "h1:linked=", "h1:tampered=", 1), linkedLine),
+		"a replacement of a linked module": inputsWith(baseMod, baseSum,
+			linkedLine+" => example.org/fork v1.0.0"),
+		"the go line":       inputsWith(strings.Replace(baseMod, "go 1.22", "go 1.23", 1), baseSum, linkedLine),
+		"a toolchain line":  inputsWith(baseMod+"toolchain go1.23.4\n", baseSum, linkedLine),
+		"a godebug line":    inputsWith(baseMod+"godebug panicnil=1\n", baseSum, linkedLine),
+		"an unparsable mod": inputsWith(baseMod+"nonsense (\n", baseSum, linkedLine),
+	}
+	for name, got := range moved {
+		if got == plain {
+			t.Errorf("want %s to change the inputs", name)
+		}
+	}
+}
+
 // Which packages the binary links, the standard library's included, and the
 // go.mod of every main module it links a package of are part of what it is
 // built from: a newly linked package's initialisation runs in every test, and
@@ -546,8 +655,10 @@ func TestBuildInputsChangeWithWhatIsLinked(t *testing.T) {
 	}
 
 	plain := inputsWith("module example.com/member\n\ngo 1.22\n", "module example.org/vendored\n")
-	if diff := cmp.Diff(plain, inputsWith("module example.com/member\n\ngo 1.22\n", "module example.org/vendored\n\ngo 1.25\n")); diff != "" {
-		t.Errorf("want a go.mod outside every main module left to go.sum, got the inputs moved:\n%s", diff)
+	// The vendored module sits outside the module cache, so nothing pins its
+	// go line but its go.mod: a change there changes what its source does.
+	if inputsWith("module example.com/member\n\ngo 1.22\n", "module example.org/vendored\n\ngo 1.25\n") == plain {
+		t.Error("want the go line of a module outside the module cache to change the inputs")
 	}
 	if inputsWith("module example.com/member\n\ngo 1.22\n\ngodebug panicnil=1\n", "module example.org/vendored\n") == plain {
 		t.Error("want a workspace member's go.mod to change the inputs")
