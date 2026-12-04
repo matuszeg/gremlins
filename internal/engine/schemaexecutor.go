@@ -74,17 +74,6 @@ func (m MutantExecutorDealer) NewSchemaExecutor(mut mutator.Mutator, id int, b *
 	return &schemaExecutor{legacy: legacy, id: id, build: b, overlays: overlays, counts: counts, copies: m.copies}
 }
 
-// moduleCopies is the dealer of the module copies the schema binaries run in.
-// A dealer not made by NewExecutorDealer gets a fresh one: correct, but the
-// module is copied per call.
-func (m MutantExecutorDealer) moduleCopies() workdir.Dealer {
-	if m.copies != nil {
-		return m.copies
-	}
-
-	return workdir.NewCopyDealer(m.wdDealer.WorkDir(), m.mod.Root)
-}
-
 // schemaExecutor runs one mutant against the schema test binaries. It holds
 // the legacy executor both for its configuration and test selection, and as
 // the fallback for a mutant it cannot run.
@@ -113,13 +102,7 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 		return
 	}
 	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
-	copies := s.copies
-	if copies == nil {
-		// A dealer not made by NewExecutorDealer: correct, but the module is
-		// copied per mutant.
-		copies = workdir.NewCopyDealer(m.wdDealer.WorkDir(), m.module.Root)
-	}
-	rootDir, err := copies.Get(workerName)
+	rootDir, err := s.copies.Get(workerName)
 	if err != nil {
 		log.Errorf("failed to get working directory for worker %s: %v", workerName, err)
 		panic(fmt.Sprintf("failed to get working directory for worker %s: %v", workerName, err))

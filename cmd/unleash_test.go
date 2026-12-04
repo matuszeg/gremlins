@@ -542,6 +542,12 @@ func TestGuardWorkers(t *testing.T) {
 			workers:     1,
 			wantWorkers: 1,
 		},
+		"three changes are listed whole": {
+			changed:     []string{"a", "b", "c"},
+			workers:     2,
+			wantWorkers: 1,
+			wantLog:     "(a, b, c)",
+		},
 		"a long list is cut short": {
 			changed:     []string{"a", "b", "c", "d", "e"},
 			workers:     2,

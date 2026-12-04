@@ -265,6 +265,10 @@ func TestInitWithSeveralTargets(t *testing.T) {
 			paths:       []string{in("a", "..."), in("a", "x")},
 			wantCalling: "a",
 		},
+		"a target holding an earlier one takes it in": {
+			paths:       []string{in("a", "x"), in("a")},
+			wantCalling: "a",
+		},
 		"a repeated target counts once": {
 			paths:       []string{in("b"), in("b")},
 			wantCalling: "b",
@@ -364,5 +368,20 @@ func TestInitMixesRelativeAndAbsoluteTargets(t *testing.T) {
 	}
 	if mod.CallingDir != "." || !slices.Equal(mod.Targets, []string{"a", "b"}) {
 		t.Errorf("got CallingDir %q and Targets %q", mod.CallingDir, mod.Targets)
+	}
+}
+
+// One target is taken as given: consumers run gremlins on ./pkg and get a
+// relative root, which every path built from it relies on.
+func TestInitKeepsOneRelativeTargetRelative(t *testing.T) {
+	root := newModule(t, "a")
+	t.Chdir(root)
+
+	mod, err := gomodule.Init("./a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.IsAbs(mod.Root) {
+		t.Errorf("Root = %q, want it relative, as given", mod.Root)
 	}
 }

@@ -457,7 +457,7 @@ func (m MutantExecutorDealer) nullRunDir(pkgDir string) (string, string, error) 
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("%s is not under the module root %s", pkgDir, m.mod.Root)
 	}
-	root, err := m.moduleCopies().Get(nullCopyID)
+	root, err := m.copies.Get(nullCopyID)
 	if err == nil {
 		// Absolute: the binary runs in a package directory, and the
 		// overlay's keys must name the files the go command sees.

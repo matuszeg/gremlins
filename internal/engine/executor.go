@@ -411,7 +411,7 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 		runCtx:            runCtx,
 	}
 	if m.inCopies {
-		mj.copies = m.moduleCopies()
+		mj.copies = m.copies
 	}
 
 	return &mj
