@@ -211,11 +211,17 @@ func symlinkTo(t *testing.T, dir string) string {
 // TestSchemaNullRun runs a stand-in test binary the way Prepare's null run
 // does and checks the command and the error.
 //
-// It is not parallel: it sets GREMLINS_MUTANT in the environment.
+// It is not parallel: it sets GREMLINS_MUTANT in the environment. A value
+// already there is kept: under a gremlins run of gremlins it is that run's,
+// and a reach path replaced here would book the mutant this test kills as
+// one that was never reached.
 func TestSchemaNullRun(t *testing.T) {
 	skipWithoutShell(t)
-	t.Setenv("GREMLINS_MUTANT", "7")
-	t.Setenv("GREMLINS_REACHED", "/nowhere")
+	for k, v := range map[string]string{"GREMLINS_MUTANT": "7", "GREMLINS_REACHED": "/nowhere"} {
+		if _, ok := os.LookupEnv(k); !ok {
+			t.Setenv(k, v)
+		}
+	}
 	dealer := MutantExecutorDealer{execContext: exec.CommandContext, testExecutionTime: 3 * time.Second, wdDealer: wdStub{dir: t.TempDir()}}
 	cpuDealer := dealer
 	cpuDealer.testCPU = 2
