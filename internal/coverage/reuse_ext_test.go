@@ -376,13 +376,13 @@ func buildEnvironmentChanges(t *testing.T) map[string]func(h *cacheHarness) {
 		changes[name] = func(h *cacheHarness) { h.goEnv += "\n" + name + "=changed-by-the-test" }
 	}
 	// A workspace file changes which module versions are built against.
-	// Its path is the same on both runs; what it says is not.
-	for _, file := range []string{"go.work", "go.work.sum"} {
-		changes[file] = func(h *cacheHarness) {
-			path := filepath.Join(filepath.Dir(h.workFile()), file)
-			if err := os.WriteFile(path, []byte("changed by the test\n"), 0o600); err != nil {
-				h.t.Fatalf("cannot write %s: %v", file, err)
-			}
+	// Its path is the same on both runs; what it says is not. go.work.sum is
+	// not here: it is read only for the checksums of modules the binary links
+	// (TestBuildInputsFollowOnlyTheLinkedModules), and this fixture links none.
+	changes["go.work"] = func(h *cacheHarness) {
+		path := filepath.Join(filepath.Dir(h.workFile()), "go.work")
+		if err := os.WriteFile(path, []byte("changed by the test\n"), 0o600); err != nil {
+			h.t.Fatalf("cannot write go.work: %v", err)
 		}
 	}
 
