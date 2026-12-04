@@ -466,8 +466,24 @@ func generateDiff(m mutator.Mutator) ([]string, error) {
 	return diffBuilder, nil
 }
 
-// padding right-aligns a status in 12 columns. strings.Repeat has no loop for
-// a mutant to make endless, which would grow the string until memory ran out.
+// padding right-aligns a status in statusColumnWidth columns. strings.Repeat has
+// no loop for a mutant to make endless, which would grow the string until memory
+// ran out.
 func padding(s mutator.Status) string {
-	return strings.Repeat(" ", max(12-len(s.String()), 0))
+	return strings.Repeat(" ", max(statusColumnWidth-len(s.String()), 0))
+}
+
+// statusColumnWidth is the column the status name is right-aligned in: the
+// longest status name, plus one space to separate it from what follows. Derived
+// from mutator.Statuses rather than declared, so adding a status cannot leave a
+// literal behind that silently stops padding every line.
+var statusColumnWidth = longestStatusNameLen() + 1
+
+func longestStatusNameLen() int {
+	longest := 0
+	for _, s := range mutator.Statuses {
+		longest = max(longest, len(s.String()))
+	}
+
+	return longest
 }
