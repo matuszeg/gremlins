@@ -685,7 +685,7 @@ type sharedDealer struct {
 	dir string
 }
 
-func (s sharedDealer) Get(string) (string, error) { return s.dir, nil }
+func (s sharedDealer) Get(string) (string, error)  { return s.dir, nil }
 func (s sharedDealer) Copy(string) (string, error) { return s.dir, nil }
 
 // testSchemaSharedDirectoryIsDetected holds the isolation test to its claim:
