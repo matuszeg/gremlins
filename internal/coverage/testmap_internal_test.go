@@ -574,6 +574,17 @@ func TestBuildInputsFollowOnlyTheLinkedModules(t *testing.T) {
 		t.Error("want the go line of a module replaced by a directory to change the inputs")
 	}
 
+	// A replaced module is built from its replacement, so the checksum read is
+	// the replacement's.
+	forked := func(sum string) string {
+		t.Helper()
+
+		return inputsWith(baseMod, baseSum+"example.org/fork v1.0.0 "+sum+"\n", linkedLine+" => example.org/fork v1.0.0")
+	}
+	if forked("h1:fork=") == forked("h1:tampered=") {
+		t.Error("want a linked replacement's checksum to change the inputs")
+	}
+
 	moved := map[string]string{
 		"a bump of a linked module": inputsWith(baseMod, baseSum,
 			strings.ReplaceAll(linkedLine, "v1.0.0", "v1.1.0")),

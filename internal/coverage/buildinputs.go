@@ -103,11 +103,8 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 	// replace, exclude, retract) is which version of each module is built,
 	// and that is folded in below for the modules this binary links, and for
 	// no others.
-	goMods := listing.goMods
-	if !contains(goMods, filepath.Join(root, "go.mod")) {
-		goMods = append([]string{filepath.Join(root, "go.mod")}, goMods...)
-	}
-	for _, goMod := range goMods {
+	// The package's own module is among them: go lists the package itself.
+	for _, goMod := range listing.goMods {
 		parts = append(parts, "gomod\x00"+relativeTo(root, goMod)+"\x00"+goModDirectives(goMod))
 	}
 	// Each module outside the main modules that the binary links a package
@@ -224,22 +221,11 @@ func (c *Coverage) moduleSums(root, gowork string) map[string]string {
 // builtVersion is the module version a listing's module entry is built from:
 // the replacement when there is one.
 func builtVersion(mod string) string {
-	if i := strings.Index(mod, " => "); i >= 0 {
-		return mod[i+len(" => "):]
+	if _, replacement, replaced := strings.Cut(mod, " => "); replaced {
+		return replacement
 	}
 
 	return mod
-}
-
-// contains reports whether a list holds a string.
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-
-	return false
 }
 
 // workFile is a file of the workspace GOWORK names: go.work is GOWORK itself,
