@@ -712,7 +712,7 @@ func TestMutantLogShowsTheID(t *testing.T) {
 		position:   fakePosition,
 	})
 
-	want := "       LIVED CONDITIONALS_BOUNDARY at aFolder/aFile.go:12:3 [aFolder/aFile.go:f:CONDITIONALS_BOUNDARY#1]\n"
+	want := "         LIVED CONDITIONALS_BOUNDARY at aFolder/aFile.go:12:3 [aFolder/aFile.go:f:CONDITIONALS_BOUNDARY#1]\n"
 	if got := out.String(); got != want {
 		t.Error(cmp.Diff(want, got))
 	}
