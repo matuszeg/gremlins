@@ -474,6 +474,23 @@ The output file in JSON format and has the following structure:
     The JSON output file is not _pretty printed_; it is optimised for machine reading.
 [//]: # (@formatter:on)
 
+### Recheck kills
+
+:material-flag: `--recheck-kills` · :material-sign-direction: Default: `false`
+
+Runs a KILLED mutant's tests a second time before the kill is booked. A
+test run fails for reasons other than the mutant (a test that fails at
+random, a shared resource that was busy), and a failure that falls on a
+mutant's run reads as a kill, which raises test efficacy without any test
+having detected the mutant. With this flag a mutant is KILLED only when the
+second run kills it too; otherwise it is ERRORED and the log names both
+verdicts. Pair it with `--fail-on errored` so such a mutant fails the run.
+It costs one more test run per killed mutant.
+
+```shell
+gremlins unleash --recheck-kills --fail-on=errored
+```
+
 ### Remove self-assignments
 
 :material-flag: `--remove-self-assignments` · :material-sign-direction: Default: `false`

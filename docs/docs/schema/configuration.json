@@ -221,6 +221,12 @@
           "type": "integer",
           "default": 1
         },
+        "recheck-kills": {
+          "title": "Recheck kills",
+          "description": "Run a KILLED mutant's tests a second time before booking the kill; a mutant the second run does not kill is ERRORED",
+          "type": "boolean",
+          "default": false
+        },
         "schemata": {
           "title": "Schemata",
           "description": "Compile every mutant into one set of test binaries and switch between them at run time; false restores one build per mutant",

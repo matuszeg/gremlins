@@ -124,6 +124,9 @@ type MutantExecutorDealer struct {
 	// testMemoryLimit caps the resident memory of each mutant's test run, in
 	// bytes; zero is none.
 	testMemoryLimit uint64
+	// recheckKills runs a KILLED mutant's tests again before the kill is
+	// booked; see recheckKill.
+	recheckKills bool
 	// overlays is shared by every copy of the dealer, so each worker's
 	// overlay file for a schema build is written once per run, not once per
 	// mutant.
@@ -268,6 +271,7 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 	}
 
 	jd.testMemoryLimit = testMemoryLimit()
+	jd.recheckKills = configuration.Get[bool](configuration.UnleashRecheckKillsKey)
 
 	for _, opt := range opts {
 		jd = opt(jd)
@@ -396,6 +400,7 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 		testExecutionTime: m.testExecutionTime,
 		compileAllowance:  m.compileAllowance,
 		testMemoryLimit:   m.testMemoryLimit,
+		recheckKills:      m.recheckKills,
 		runCtx:            runCtx,
 	}
 
@@ -423,6 +428,7 @@ type mutantExecutor struct {
 	compileAllowance  time.Duration
 	testMemoryLimit   uint64
 	dryRun            bool
+	recheckKills      bool
 	testCPU           int
 }
 
@@ -468,9 +474,35 @@ func (m *mutantExecutor) Start(w *workerpool.Worker) {
 		return
 	}
 
-	m.mutant.SetStatus(m.runTests(rootDir, overlay, m.mutant.Pkg()))
+	status := m.runTests(rootDir, overlay, m.mutant.Pkg())
+	if m.recheckKills {
+		status = recheckKill(m.runCtx, m.mutant.Position(), status, func() mutator.Status {
+			return m.runTests(rootDir, overlay, m.mutant.Pkg())
+		})
+	}
+	m.mutant.SetStatus(status)
 
 	m.outCh <- m.mutant
+}
+
+// recheckKill settles a KILLED verdict with a second run of the same tests,
+// which again returns. A failing test run is a kill only if it repeats: a
+// test that fails at random would otherwise credit the mutant it happened to
+// run beside, and that false kill reads as efficacy. A mutant the second run
+// does not kill is ERRORED, naming both verdicts, since neither can be
+// trusted. Any other first verdict, and a second run cut short by the run's
+// cancellation, is returned as it is.
+func recheckKill(runCtx context.Context, pos token.Position, first mutator.Status, again func() mutator.Status) mutator.Status {
+	if first != mutator.Killed {
+		return first
+	}
+	second := again()
+	if second == mutator.Killed || runCtx.Err() != nil {
+		return second
+	}
+	log.Errorf("mutant at %s was KILLED, then %s when its tests ran again: the kill did not repeat, so a test failed at random\n", pos, second)
+
+	return mutator.Errored
 }
 
 // testRun is the single `go test` invocation a mutant is judged by: the

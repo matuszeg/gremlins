@@ -79,6 +79,7 @@ const (
 	paramTestMemoryLimit      = "test-memory-limit"
 	paramFailOn               = "fail-on"
 	paramMapWorkers           = "map-workers"
+	paramRecheckKills         = "recheck-kills"
 
 	// Thresholds.
 	paramThresholdEfficacy  = "threshold-efficacy"
@@ -397,6 +398,7 @@ func setFlagsOnCmd(cmd *cobra.Command) error {
 		{Name: paramCompileAllowance, CfgKey: configuration.UnleashCompileAllowanceKey, DefaultV: "", Usage: "time a mutant is allowed to COMPILE, as a Go duration (e.g. '2m'), on top of the bound on its test run; the two together form the deadline that also bounds a compile that has hung. Empty uses the default"},
 		{Name: paramSchemataBuildTimeout, CfgKey: configuration.UnleashSchemataBuildTimeoutKey, DefaultV: "", Usage: "bound on the one schemata build of a whole run, as a Go duration (e.g. '30m'), separate from --compile-allowance, which bounds one mutant's compile; a build cut off by it or by a signal is retried once at half the parallelism before its mutants take the per-mutant path. Empty derives it: the compile allowance times the number of test packages built, at least 10m"},
 		{Name: paramMapWorkers, CfgKey: configuration.UnleashMapWorkersKey, DefaultV: 1, Usage: "how many of a test binary's tests a cold test map (--test-selection) runs at once; 1 runs them one at a time. Above 1, a test that fails or skips beside others is re-run alone, and what it does alone is what is recorded (so a test that fails at random also gets that second run, and one that always skips always runs twice). Each test still runs in its own process, so this multiplies the memory and database connections the tests use"},
+		{Name: paramRecheckKills, CfgKey: configuration.UnleashRecheckKillsKey, DefaultV: false, Usage: "run a KILLED mutant's tests a second time before booking the kill; a mutant the second run does not kill is ERRORED, so a test that fails at random cannot pass for a kill. Costs one more test run per killed mutant"},
 		{Name: paramOnShutdownStatus, CfgKey: configuration.UnleashOnShutdownStatusKey, DefaultV: "not-run", Usage: "status to record for in-flight mutants when the run is cancelled (e.g. SIGTERM from a CI runner); one of 'not-run', 'timed-out', 'lived'"},
 	}
 
