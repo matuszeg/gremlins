@@ -264,7 +264,7 @@ func runParityWith(t *testing.T, mod gomodule.GoModule, prof coverage.Profile, w
 	viperSet(settings)
 	defer viperReset()
 
-	wdd := workdir.NewCachedDealer(t.TempDir(), mod.Root)
+	wdd := workdir.NewCachedDealer(t.TempDir())
 	defer wdd.Clean()
 	d := engine.NewExecutorDealer(mod, wdd, time.Second, opts...)
 	var calls atomic.Int32
@@ -583,7 +583,7 @@ func TestSchemataBuildTimeoutReachesPrepare(t *testing.T) {
 			maps.Copy(settings, tc.settings)
 			viperSet(settings)
 			defer viperReset()
-			wdd := workdir.NewCachedDealer(t.TempDir(), mod.Root)
+			wdd := workdir.NewCachedDealer(t.TempDir())
 			defer wdd.Clean()
 			d := engine.NewExecutorDealer(mod, wdd, time.Second)
 			var gotAllowance, gotBuild time.Duration

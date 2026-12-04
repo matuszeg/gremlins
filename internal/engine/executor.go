@@ -93,12 +93,15 @@ type ExecutorDealer interface {
 //
 // By default, it sets uses exec.Command to perform the tests on the source
 // code. This can be overridden, for example in tests.
-//
-// The apply and rollback functions are wrappers around the TokenMutator apply and
-// rollback. These can be overridden with nop functions in tests. Not an
-// ideal setup. In the future we can think of a better way to handle this.
 type MutantExecutorDealer struct {
-	wdDealer    workdir.Dealer
+	wdDealer workdir.Dealer
+	// copies holds the module copies the schema binaries run in, apart from
+	// wdDealer's directories, which the per-mutant path writes overlays into.
+	copies workdir.Dealer
+	// inCopies runs the per-mutant path in the worker's copy too, as a
+	// schemata run does: there it judges the mutants the schema binaries
+	// cannot, beside them, and the copies keep every run apart.
+	inCopies    bool
 	execContext execContext
 	// testSelection is held once, whole: the dealer's schema preparation and
 	// every executor it makes decide what a mutant runs from this one value,
@@ -150,6 +153,16 @@ func (m *MutantExecutorDealer) SetRunCtx(ctx context.Context) {
 
 // ExecutorDealerOption is the defining option for the initialisation of a ExecutorDealer.
 type ExecutorDealerOption func(j MutantExecutorDealer) MutantExecutorDealer
+
+// WithModuleCopies replaces the dealer of the module copies the schema
+// binaries run in, which by default copies the module into the work directory.
+func WithModuleCopies(d workdir.Dealer) ExecutorDealerOption {
+	return func(m MutantExecutorDealer) MutantExecutorDealer {
+		m.copies = d
+
+		return m
+	}
+}
 
 // WithExecContext overrides the default exec.Command with a custom executor.
 func WithExecContext(c execContext) ExecutorDealerOption {
@@ -225,10 +238,7 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 
 	// Use a minimum of 1 second for timeout calculation to prevent
 	// unreasonably short timeouts when coverage runs very quickly
-	baseTime := elapsed
-	if baseTime < time.Second {
-		baseTime = time.Second
-	}
+	baseTime := max(elapsed, time.Second)
 
 	// The floor under the whole product, not under the baseline.
 	//
@@ -253,6 +263,8 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 		mod:           mod,
 		testSelection: testSelection{crossPackage: crossPackage, integrationMode: integrationMode},
 		wdDealer:      wdd,
+		copies:        workdir.NewCopyDealer(wdd.WorkDir(), mod.Root),
+		inCopies:      configuration.Get[bool](configuration.UnleashSchemataKey),
 		buildTags:     buildTags,
 		dryRun:        dryRun,
 		testCPU:       testCPU,
@@ -398,6 +410,9 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 		testMemoryLimit:   m.testMemoryLimit,
 		runCtx:            runCtx,
 	}
+	if m.inCopies {
+		mj.copies = m.moduleCopies()
+	}
 
 	return &mj
 }
@@ -408,7 +423,10 @@ type mutantExecutor struct {
 	mutant mutator.Mutator
 	// testSelection is the dealer's, see MutantExecutorDealer.
 	testSelection
-	wdDealer    workdir.Dealer
+	wdDealer workdir.Dealer
+	// copies, when set, holds the module copy each worker runs go test in;
+	// otherwise it runs in the module itself.
+	copies      workdir.Dealer
 	outCh       chan<- mutator.Mutator
 	wg          *sync.WaitGroup
 	execContext execContext
@@ -438,15 +456,6 @@ type mutantExecutor struct {
 // runTests for why the two are separate.
 func (m *mutantExecutor) Start(w *workerpool.Worker) {
 	defer m.wg.Done()
-	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
-	rootDir, err := m.wdDealer.Get(workerName)
-	if err != nil {
-		log.Errorf("failed to get working directory for worker %s: %v", workerName, err)
-		panic(fmt.Sprintf("failed to get working directory for worker %s: %v", workerName, err))
-	}
-
-	workingDir := filepath.Join(rootDir, m.module.CallingDir)
-	m.mutant.SetWorkdir(workingDir)
 
 	if m.mutant.Status() == mutator.NotCovered || m.mutant.Status() == mutator.Skipped || m.dryRun {
 		m.outCh <- m.mutant
@@ -454,18 +463,38 @@ func (m *mutantExecutor) Start(w *workerpool.Worker) {
 		return
 	}
 
-	if err := m.mutant.Apply(); err != nil {
+	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
+	overlayDir, err := m.wdDealer.Get(workerName)
+	if err != nil {
+		log.Errorf("failed to get working directory for worker %s: %v", workerName, err)
+		panic(fmt.Sprintf("failed to get working directory for worker %s: %v", workerName, err))
+	}
+
+	// The go command runs in the module itself, or in the worker's copy of
+	// it, and the overlay lays the mutated file over the original.
+	root := m.module.Root
+	if m.copies != nil {
+		root, err = m.copies.Get(workerName)
+		if err != nil {
+			log.Errorf("failed to get the module copy of worker %s: %v", workerName, err)
+			panic(fmt.Sprintf("failed to get the module copy of worker %s: %v", workerName, err))
+		}
+	}
+	rootDir, err := filepath.Abs(root)
+	m.mutant.SetWorkdir(filepath.Join(rootDir, m.module.CallingDir))
+	overlay := ""
+	if err == nil {
+		overlay, err = m.mutant.Apply(overlayDir)
+	}
+	if err != nil {
 		log.Errorf("failed to apply mutation at %s - %s\n\t%v", m.mutant.Position(), m.mutant.Status(), err)
+		m.mutant.SetStatus(mutator.Errored)
+		m.outCh <- m.mutant
 
 		return
 	}
 
-	m.mutant.SetStatus(m.runTests(rootDir, m.mutant.Pkg()))
-
-	if err := m.mutant.Rollback(); err != nil {
-		// What should we do now?
-		log.Errorf("failed to restore mutation at %s - %s\n\t%v", m.mutant.Position(), m.mutant.Status(), err)
-	}
+	m.mutant.SetStatus(m.runTests(rootDir, overlay, m.mutant.Pkg()))
 
 	m.outCh <- m.mutant
 }
@@ -516,11 +545,11 @@ type testRun struct {
 // produced it. mutator.TimedOut is that absence, and it must stay separate
 // precisely because a compile that hung reaches it identically to a run that
 // did.
-func (m *mutantExecutor) runTests(rootDir, pkg string) mutator.Status {
+func (m *mutantExecutor) runTests(rootDir, overlay, pkg string) mutator.Status {
 	ctx, cancel := context.WithTimeout(m.runCtx, m.testExecutionTime+m.compileAllowance)
 	defer cancel()
 
-	return m.runTestCommand(ctx, rootDir, m.selectTests(pkg))
+	return m.runTestCommand(ctx, rootDir, overlay, m.selectTests(pkg))
 }
 
 // selectTests decides what to run for the mutant and records the tests it
@@ -636,14 +665,18 @@ func within(tests []coverage.TestID, pkgs []string) []coverage.TestID {
 	return kept
 }
 
-func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel testRun) mutator.Status {
-	cmd := m.execContext(ctx, "go", m.getTestArgs(sel)...)
+func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir, overlay string, sel testRun) mutator.Status {
+	cmd := m.execContext(ctx, "go", m.getTestArgs(overlay, sel)...)
 	cmd.Dir = m.mutant.Workdir()
 	if m.integrationMode {
 		cmd.Dir = rootDir
 	}
 	cmd.Env = append(cmd.Env, os.Environ()...)
 	cmd.Env = append(cmd.Env, fmt.Sprintf("GOTMPDIR=%s", m.wdDealer.WorkDir()))
+	// The inherited PWD names gremlins' directory: without one naming Dir, the
+	// go command resolves Dir's symlinks (macOS's /var) and the overlay's keys
+	// no longer match the files it reads.
+	cmd.Env = append(cmd.Env, "PWD="+cmd.Dir)
 
 	// The output is scanned, never retained: a runaway mutant can print without
 	// bound, and buffering that would trade one resource exhaustion for another.
@@ -733,6 +766,12 @@ func (m *mutantExecutor) runTestCommand(ctx context.Context, rootDir string, sel
 		}
 
 		return status
+	}
+	if err != nil {
+		log.Errorf("test run for %s reached no verdict: the test command could not start: %v\n",
+			m.mutant.Position(), err)
+
+		return mutator.Errored
 	}
 
 	return mutator.Lived
@@ -962,10 +1001,13 @@ func shutdownStatus() mutator.Status {
 // pass from every mutant's build, on a tool whose cost is dominated by builds.
 const vetOff = "-vet=off"
 
-func (m *mutantExecutor) getTestArgs(sel testRun) []string {
+func (m *mutantExecutor) getTestArgs(overlay string, sel testRun) []string {
 	// A mutant must be judged by tests that actually ran against it, never by a cached
 	// result: -count=1 makes the run ineligible for Go's test cache.
 	args := []string{"test", "-count=1", vetOff}
+	if overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
 	if m.buildTags != "" {
 		args = append(args, buildTagsFlag, m.buildTags)
 	}
@@ -1003,6 +1045,7 @@ func run(ctx context.Context, cmd *exec.Cmd, memoryLimit uint64) (uint64, error)
 	procgroup.Track(cmd)
 
 	// Ensure cleanup happens regardless of how we exit
+	// cmd.Process is set once Start succeeds.
 	defer func() {
 		if cmd.Process != nil {
 			// Always kill the process group to catch any child processes

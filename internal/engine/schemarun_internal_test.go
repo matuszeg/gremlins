@@ -260,8 +260,9 @@ func TestSchemaNullRun(t *testing.T) {
 		root, work := t.TempDir(), symlinkTo(t, t.TempDir())
 		d := dealer
 		d.mod = gomodule.GoModule{Name: "m", Root: root}
-		wdd := workdir.NewCachedDealer(work, root)
-		d.wdDealer = wdd
+		d.wdDealer = workdir.NewCachedDealer(work)
+		copies := workdir.NewCopyDealer(work, root)
+		d.copies = copies
 		build := &schemata.Build{
 			Dir: filepath.Join(work, "schemata"), Src: filepath.Join(work, "schema"),
 			Rewritten: []string{"a.go", filepath.Join("p", "b.go")},
@@ -277,7 +278,7 @@ func TestSchemaNullRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		copyRoot, err := wdd.Get(nullCopyID)
+		copyRoot, err := copies.Get(nullCopyID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,7 +356,7 @@ func TestSchemaNullRunLeavesTheModuleTree(t *testing.T) {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("the fixture already holds %s: %v", out, err)
 	}
-	wdd := workdir.NewCachedDealer(t.TempDir(), mod.Root)
+	wdd := workdir.NewCachedDealer(t.TempDir())
 	defer wdd.Clean()
 	d := NewExecutorDealer(mod, wdd, time.Second)
 	abs, err := absModule(mod)

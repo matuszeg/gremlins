@@ -155,16 +155,19 @@ const schemaRunBound = "10s"
 // whose test timeout is schemaRunBound, with extra configuration set.
 func newSchemaDealer(t *testing.T, fx schemaFixture, set map[string]any, opts ...engine.ExecutorDealerOption) (*engine.MutantExecutorDealer, workdir.Dealer) {
 	t.Helper()
-	wdd := workdir.NewCachedDealer(t.TempDir(), fx.mod.Root)
+	work := t.TempDir()
+	wdd := workdir.NewCachedDealer(work)
 	t.Cleanup(wdd.Clean)
+	copies := workdir.NewCopyDealer(work, fx.mod.Root)
+	t.Cleanup(copies.Clean)
 	// Floor and ceiling both, since the coefficient alone would give 5s.
 	cfg := map[string]any{configuration.UnleashTimeoutMinKey: schemaRunBound, configuration.UnleashTimeoutMaxKey: schemaRunBound}
 	maps.Copy(cfg, set)
 	viperSet(cfg)
-	d := engine.NewExecutorDealer(fx.mod, wdd, 0, opts...)
+	d := engine.NewExecutorDealer(fx.mod, wdd, 0, append([]engine.ExecutorDealerOption{engine.WithModuleCopies(copies)}, opts...)...)
 	viperReset()
 
-	return d, wdd
+	return d, copies
 }
 
 // runSchemaMutant executes the fixture mutant key on worker w with build b.
@@ -515,7 +518,7 @@ func testSchemaMissingBinaryFallsBack(t *testing.T, fx schemaFixture) {
 
 	got := runSchemaMutant(t, d, fx, "Add/ARITHMETIC_BASE", &partial, workerpool.NewWorker(1, "w"))
 
-	if !got.applyCalled || !got.rollbackCalled {
+	if !got.applyCalled {
 		t.Error("the mutant did not go through the legacy executor")
 	}
 	cmds := rec.all()
@@ -693,14 +696,17 @@ func (s sharedDealer) Get(string) (string, error) { return s.dir, nil }
 // fails instead.
 func testSchemaSharedDirectoryIsDetected(t *testing.T, fx schemaFixture) {
 	t.Parallel()
-	wdd := workdir.NewCachedDealer(t.TempDir(), fx.mod.Root)
+	work := t.TempDir()
+	wdd := workdir.NewCachedDealer(work)
 	t.Cleanup(wdd.Clean)
+	copies := workdir.NewCopyDealer(work, fx.mod.Root)
+	t.Cleanup(copies.Clean)
 	viperSet(map[string]any{configuration.UnleashTimeoutMinKey: schemaRunBound, configuration.UnleashTimeoutMaxKey: schemaRunBound})
-	dir, err := wdd.Get("shared") // made before the workers ask, which would each make a copy
+	dir, err := copies.Get("shared") // made before the workers ask, which would each make a copy
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := engine.NewExecutorDealer(fx.mod, sharedDealer{wdd, dir}, 0)
+	d := engine.NewExecutorDealer(fx.mod, wdd, 0, engine.WithModuleCopies(sharedDealer{copies, dir}))
 	viperReset()
 	keys := []string{"Unused/ARITHMETIC_BASE", "Unused/INVERT_NEGATIVES"}
 

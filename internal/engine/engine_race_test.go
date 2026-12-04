@@ -89,8 +89,8 @@ func (h *holdSecond) Viable(_ token.Position, _ token.Token) bool {
 	return true
 }
 
-// applyingDealer makes executors that apply their mutant in workDir, roll it
-// back, and close applied after the first of them.
+// applyingDealer makes executors that apply their mutant from workDir and
+// close applied after the first of them.
 type applyingDealer struct {
 	t       *testing.T
 	workDir string
@@ -112,11 +112,8 @@ type applyingExecutor struct {
 func (e *applyingExecutor) Start(_ *workerpool.Worker) {
 	defer e.wg.Done()
 	e.mut.SetWorkdir(e.d.workDir)
-	if err := e.mut.Apply(); err != nil {
+	if _, err := e.mut.Apply(e.d.t.TempDir()); err != nil {
 		e.d.t.Errorf("apply: %v", err)
-	}
-	if err := e.mut.Rollback(); err != nil {
-		e.d.t.Errorf("rollback: %v", err)
 	}
 	e.d.once.Do(func() { close(e.d.applied) })
 	e.outCh <- e.mut

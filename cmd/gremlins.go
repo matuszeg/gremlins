@@ -67,7 +67,6 @@ func (gc gremlinsCmd) execute(args []string) error {
 		}
 	})
 	gc.cmd.PersistentFlags().StringVar(&cfgFile, paramConfigFile, "", "override config file")
-
 	gc.cmd.SetArgs(args)
 
 	return gc.cmd.Execute()

@@ -19,6 +19,7 @@ package engine_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
@@ -198,7 +199,7 @@ func generateZoo(t *testing.T, opts ...engine.Option) ([]mutator.Mutator, string
 	if len(mutants) == 0 {
 		t.Fatal("the operator zoo produced no mutants at all")
 	}
-	if out, err := goBuild(dir); err != nil {
+	if out, err := goBuild(dir, ""); err != nil {
 		t.Fatalf("the unmutated operator zoo does not compile:\n%s", out)
 	}
 
@@ -215,14 +216,12 @@ func rejectedByCompiler(t *testing.T, mutants []mutator.Mutator, dir string) (ma
 	var diagnostics []string
 	for _, m := range mutants {
 		m.SetWorkdir(dir)
-		if err := m.Apply(); err != nil {
+		overlay, err := m.Apply(t.TempDir())
+		if err != nil {
 			t.Fatalf("applying the %s mutant at %s: %v", m.Type(), m.Position(), err)
 		}
-		out, buildErr := goBuild(dir)
+		out, buildErr := goBuild(dir, overlay)
 		mutated := string(m.MutatedSnippet())
-		if err := m.Rollback(); err != nil {
-			t.Fatalf("rolling back the %s mutant at %s: %v", m.Type(), m.Position(), err)
-		}
 		if buildErr == nil {
 			continue
 		}
@@ -337,9 +336,19 @@ func describeSites(sites map[zooSite]bool) string {
 	return strings.Join(described, ", ")
 }
 
-func goBuild(dir string) (string, error) {
-	cmd := exec.Command("go", "build", "./...")
+// goBuild builds the module in dir, with the go command overlay file overlay
+// unless it is empty.
+func goBuild(dir, overlay string) (string, error) {
+	args := []string{"build"}
+	if overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	//nolint:gosec // G204: the go command with this file's own arguments and a test's overlay
+	cmd := exec.Command("go", append(args, "./...")...)
 	cmd.Dir = dir
+	// The overlay's keys are absolute: PWD keeps the go command from resolving
+	// dir's symlinks (macOS's /var) away from them.
+	cmd.Env = append(os.Environ(), "PWD="+dir)
 	out, err := cmd.CombinedOutput()
 
 	return string(out), err

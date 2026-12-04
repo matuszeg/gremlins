@@ -87,9 +87,9 @@ const (
 
 func newUnleashCmd(ctx context.Context) (*unleashCmd, error) {
 	cmd := &cobra.Command{
-		Use:     fmt.Sprintf("%s [path]", commandName),
+		Use:     fmt.Sprintf("%s [path...]", commandName),
 		Aliases: []string{"run", "r"},
-		Args:    cobra.MaximumNArgs(1),
+		Args:    cobra.ArbitraryArgs,
 		Short:   "Unleash the gremlins",
 		Long:    longExplainer(),
 		RunE:    runUnleash(ctx),
@@ -107,6 +107,9 @@ func longExplainer() string {
 		Unleashes the gremlins and performs mutation testing on a Go module. It works by
 		first gathering the coverage of the test suite and then analysing the source
 		code to look for supported mutants.
+
+		With several paths, one run covers them all: coverage, the test map and the
+		report span every path, which must all be in the same module.
 
 		Unleash only tests covered mutants, since it doesn't make sense to test mutants 
 		that no test case is able to catch.
@@ -137,11 +140,11 @@ func runUnleash(ctx context.Context) func(cmd *cobra.Command, args []string) err
 		if memoryLimit != 0 && !engine.MemoryLimitEnforced {
 			log.Infof("--%s is not enforced on %s: test runs have no memory limit\n", paramTestMemoryLimit, runtime.GOOS)
 		}
-		path, _ := os.Getwd()
-		if len(args) > 0 {
-			path = args[0]
+		if len(args) == 0 {
+			path, _ := os.Getwd()
+			args = []string{path}
 		}
-		mod, err := gomodule.Init(path)
+		mod, err := gomodule.Init(args...)
 		if err != nil {
 			return fmt.Errorf("not in a Go module: %w", err)
 		}
@@ -191,6 +194,24 @@ func cleanUp(wd string) {
 	}
 }
 
+// guardWorkers runs one mutant at a time when the unmutated runs of the tests
+// changed the module: every worker tests its mutant in the module itself, so
+// two of them running such tests at once could collide.
+func guardWorkers(changed []string) {
+	if len(changed) == 0 || configuration.Get[int](configuration.UnleashWorkersKey) == 1 {
+		return
+	}
+	shown := changed
+	more := ""
+	if len(changed) > 3 {
+		shown = changed[:3]
+		more = fmt.Sprintf(" and %d more", len(changed)-3)
+	}
+	log.Infof("the tests wrote into the module (%s%s): running one mutant at a time, so that workers cannot collide\n",
+		strings.Join(shown, ", "), more)
+	configuration.Set(configuration.UnleashWorkersKey, 1)
+}
+
 func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Results, error) {
 	fDiff, err := diff.New(mod)
 	if err != nil {
@@ -227,6 +248,14 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 			coverage.WithMapScope(scope)(c)
 		}
 	}
+	// Without schemata every mutant runs go test in the module itself, so a
+	// suite that writes into it could collide with itself. A schemata run
+	// gives each worker a copy of the module instead.
+	inModule := !configuration.Get[bool](configuration.UnleashSchemataKey)
+	var before gomodule.Snapshot
+	if inModule {
+		before = gomodule.TakeSnapshot(mod.Root, workDir)
+	}
 	cProfile, testMap, err := c.Gather(selection)
 	if err != nil {
 		return report.Results{}, err
@@ -235,8 +264,11 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Res
 	if selection {
 		opts = append(opts, engine.WithTestSelection(testMap))
 	}
+	if inModule {
+		guardWorkers(before.Changed(gomodule.TakeSnapshot(mod.Root, workDir)))
+	}
 
-	wdDealer := workdir.NewCachedDealer(workDir, mod.Root)
+	wdDealer := workdir.NewCachedDealer(workDir)
 	defer wdDealer.Clean()
 
 	jDealer := engine.NewExecutorDealer(mod, wdDealer, cProfile.Elapsed, opts...)

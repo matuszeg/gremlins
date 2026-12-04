@@ -267,7 +267,7 @@ func (c *Coverage) downloadModules() error {
 }
 
 func (c *Coverage) executeCoverage() (time.Duration, error) {
-	return c.executeCoverageOf(c.scanPath())
+	return c.executeCoverageOf(c.scanPath()...)
 }
 
 // executeCoverageOf gathers coverage over the given package patterns into
@@ -300,17 +300,14 @@ func (c *Coverage) executeCoverageOf(targets ...string) (time.Duration, error) {
 	return time.Since(start), nil
 }
 
-// scanPath is the package pattern this run covers: the whole module, or the
-// subtree the caller scoped it to.
-func (c *Coverage) scanPath() string {
-	path := "./..."
-	if !c.integrationMode {
-		if c.mod.CallingDir != "." {
-			path = fmt.Sprintf("./%s/...", c.mod.CallingDir)
-		}
+// scanPath is the package patterns this run covers: the whole module, or the
+// targets the caller scoped it to.
+func (c *Coverage) scanPath() []string {
+	if c.integrationMode {
+		return []string{"./..."}
 	}
 
-	return path
+	return c.mod.Patterns()
 }
 
 func (c *Coverage) parse(data io.Reader) (Profile, error) {

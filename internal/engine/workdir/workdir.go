@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-// Package workdir manages temporary working directories for isolated mutation testing.
+// Package workdir manages the temporary directories workers write mutants into.
 package workdir
 
 import (
@@ -27,24 +27,24 @@ import (
 	"github.com/go-gremlins/gremlins/internal/log"
 )
 
-// Dealer is the responsible for creating and returning the reference
-// to a workdir to use during mutation testing instead of the actual
-// source code.
+// Dealer gives each worker a directory of its own, where it writes the files
+// of the mutant it is testing.
 //
-// It has two methods:
+// It has three methods:
 //
-//		Get that returns a folder name that will be used by Gremlins as workdir.
-//	    Clean that must be called to remove all the created folders.
+//	Get returns the directory of a worker.
+//	Clean removes all the created directories.
+//	WorkDir returns the directory they are created in.
 type Dealer interface {
 	Get(idf string) (string, error)
 	Clean()
 	WorkDir() string
 }
 
-// CachedDealer is the implementation of the Dealer interface, responsible
-// for creating a working directory of a source directory. It allows
-// Gremlins not to work in the actual source directory messing up
-// with the source code files.
+// CachedDealer is the implementation of the Dealer interface. From
+// NewCachedDealer its directories are empty: the go command lays a mutant's
+// files over the module's. From NewCopyDealer each holds a copy of a source
+// directory, which is what the schemata path runs its test binaries in.
 type CachedDealer struct {
 	mutex   *sync.RWMutex
 	cache   map[string]string
@@ -53,21 +53,27 @@ type CachedDealer struct {
 }
 
 // NewCachedDealer instantiates a new Dealer that keeps a cache of the
-// instantiated folders. Every time a new working directory is requested
-// with the same identifier, the same folder reference is returned.
-func NewCachedDealer(workDir, srcDir string) *CachedDealer {
-	dealer := &CachedDealer{
+// instantiated folders, created in workDir. Every time a directory is
+// requested with the same identifier, the same folder reference is returned.
+func NewCachedDealer(workDir string) *CachedDealer {
+	return &CachedDealer{
 		mutex:   &sync.RWMutex{},
 		cache:   make(map[string]string),
 		workDir: workDir,
-		srcDir:  srcDir,
 	}
-
-	return dealer
 }
 
-// Get provides a working directory where all the files are full copies
-// to the original files in the source directory.
+// NewCopyDealer is NewCachedDealer whose directories each hold a full copy of
+// srcDir, made the first time one is asked for.
+func NewCopyDealer(workDir, srcDir string) *CachedDealer {
+	cd := NewCachedDealer(workDir)
+	cd.srcDir = srcDir
+
+	return cd
+}
+
+// Get provides the directory of the worker idf: empty, or a copy of the source
+// directory for a dealer from NewCopyDealer.
 func (cd *CachedDealer) Get(idf string) (string, error) {
 	dstDir, ok := cd.fromCache(idf)
 	if ok {
@@ -78,9 +84,10 @@ func (cd *CachedDealer) Get(idf string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = filepath.Walk(cd.srcDir, cd.copyTo(dstDir))
-	if err != nil {
-		return "", err
+	if cd.srcDir != "" {
+		if err := filepath.Walk(cd.srcDir, cd.copyTo(dstDir)); err != nil {
+			return "", err
+		}
 	}
 
 	cd.setCache(idf, dstDir)
@@ -108,11 +115,8 @@ func (cd *CachedDealer) fromCache(idf string) (string, bool) {
 	cd.mutex.RLock()
 	defer cd.mutex.RUnlock()
 	dstDir, ok := cd.cache[idf]
-	if ok {
-		return dstDir, true
-	}
 
-	return "", false
+	return dstDir, ok
 }
 
 func (cd *CachedDealer) setCache(idf, folder string) {

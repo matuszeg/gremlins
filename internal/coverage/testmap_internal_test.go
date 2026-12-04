@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -179,8 +180,18 @@ func TestMapScope(t *testing.T) {
 		t.Parallel()
 
 		c := &Coverage{mod: mod}
-		if got := c.mapScope(); got != "./internal/vm/..." {
+		if got := c.mapScope(); !slices.Equal(got, []string{"./internal/vm/..."}) {
 			t.Errorf("want ./internal/vm/..., got %s", got)
+		}
+	})
+
+	t.Run("maps every target", func(t *testing.T) {
+		t.Parallel()
+
+		targets := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "internal", Targets: []string{"vm", "db"}}
+		c := &Coverage{mod: targets}
+		if got := c.mapScope(); !slices.Equal(got, []string{"./internal/vm/...", "./internal/db/..."}) {
+			t.Errorf("want both targets, got %s", got)
 		}
 	})
 
@@ -190,7 +201,7 @@ func TestMapScope(t *testing.T) {
 		t.Parallel()
 
 		c := &Coverage{mod: mod, crossPackage: true}
-		if got := c.mapScope(); got != wholeModule {
+		if got := c.mapScope(); !slices.Equal(got, []string{wholeModule}) {
 			t.Errorf("want %s, got %s", wholeModule, got)
 		}
 	})

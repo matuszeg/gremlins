@@ -92,8 +92,8 @@ make clean
   `InvertLoopCtrl`, `InvertNegatives`, `RemoveSelfAssignments`
 - Status values: `NotCovered`, `Runnable`, `Skipped`, `Lived`,
   `Killed`, `NotViable`, `TimedOut`
-- Each mutator implements: `Apply()` (mutate code), `Rollback()`
-  (restore original)
+- Each mutator implements: `Apply(dir)` (writes the mutated file and a
+  `go test -overlay` file into dir; the source is never written)
 
 **Coverage (`internal/coverage/`)**
 
@@ -105,7 +105,11 @@ make clean
 
 - Applies single mutation, runs tests, captures results
 - Handles test timeouts and viability checks
-- Works with temporary directories to isolate mutations
+- Runs `go test -overlay`; each worker writes its mutant into a
+  temporary directory of its own. With `--schemata=false` the go command
+  runs in the module itself; a schemata run (the default) gives each
+  worker a copy of the module and runs both its schema binaries and its
+  per-mutant `go test` there
 
 **Report (`internal/report/`)**
 
@@ -131,12 +135,10 @@ make clean
    mutations
 5. Create mutators with status (`Runnable`, `NotCovered`, `Skipped`)
 6. Worker pool processes runnable mutants:
-   - Copy code to temp workdir
-   - Apply mutation via `Mutator.Apply()`
-   - Run tests
+   - Apply mutation via `Mutator.Apply()` into the worker's directory
+   - Run tests with `-overlay`, in the module or the worker's copy
    - Set status: `Killed` (tests failed), `Lived` (tests passed),
      `TimedOut`, `NotViable` (build failed)
-   - Rollback mutation
 7. Report results with efficacy/coverage metrics
 
 **Adding New Mutation Type:**
@@ -154,8 +156,9 @@ make clean
 
 - **Token-based mutations**: Uses Go's AST and token positions to
   identify and apply mutations
-- **Workdir isolation**: Each mutation runs in temporary directory
-  copy to avoid interference
+- **Overlay isolation**: No source file is ever written; the go
+  command's `-overlay` lays each mutated file over the original. Only
+  schemata runs copy the module: once for the build and once per worker
 - **Worker pool**: Concurrent mutation execution with configurable
   parallelism
 - **Configuration cascade**: Flags override config file, which
