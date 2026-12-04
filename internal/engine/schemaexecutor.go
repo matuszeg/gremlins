@@ -100,6 +100,10 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 		s.fallBack(w, "integration mode runs every package of the module")
 
 		return
+	case s.copies == nil:
+		s.fallBack(w, "no module copies to run the binaries in: the dealer was not made by NewExecutorDealer")
+
+		return
 	}
 	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
 	rootDir, err := s.copies.Get(workerName)

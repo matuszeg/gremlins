@@ -460,6 +460,9 @@ func TestSchemaFallbacksAreCountedAndLogged(t *testing.T) {
 	}{
 		"nil_build":   {wantReason: "no schema build"},
 		"integration": {build: &schemata.Build{}, integration: true, wantReason: "integration mode"},
+		// A dealer not made by NewExecutorDealer has no module copies to run
+		// the binaries in.
+		"no_module_copies": {build: &schemata.Build{}, wantReason: "no module copies"},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -487,6 +490,20 @@ func TestSchemaFallbacksAreCountedAndLogged(t *testing.T) {
 				t.Errorf("log %q does not name the mutant and %q", errOut.String(), tc.wantReason)
 			}
 		})
+	}
+}
+
+// TestNullRunDirWithoutModuleCopies holds a dealer not made by
+// NewExecutorDealer to an error naming what it lacks, not a panic.
+func TestNullRunDirWithoutModuleCopies(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	d := MutantExecutorDealer{mod: gomodule.GoModule{Name: "m", Root: root}}
+
+	_, _, err := d.nullRunDir(filepath.Join(root, "p"))
+
+	if err == nil || !strings.Contains(err.Error(), "no module copies") {
+		t.Errorf("nullRunDir = %v, want an error naming the missing module copies", err)
 	}
 }
 

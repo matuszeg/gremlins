@@ -457,6 +457,9 @@ func (m MutantExecutorDealer) nullRunDir(pkgDir string) (string, string, error) 
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("%s is not under the module root %s", pkgDir, m.mod.Root)
 	}
+	if m.copies == nil {
+		return "", "", errors.New("null run copy: no module copies: the dealer was not made by NewExecutorDealer")
+	}
 	root, err := m.copies.Get(nullCopyID)
 	if err == nil {
 		// Absolute: the binary runs in a package directory, and the

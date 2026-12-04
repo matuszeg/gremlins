@@ -626,6 +626,58 @@ func TestRunGuardsWorkersOnlyInTheModule(t *testing.T) {
 	}
 }
 
+// TestRunTestsASubModuleNamedRelatively runs a module that sits in a
+// directory of another, named by a relative path as consumers name it. The
+// coverage gather changes into the module root, so every path built from the
+// root after it must not be relative to where gremlins started.
+func TestRunTestsASubModuleNamedRelatively(t *testing.T) {
+	files := map[string]string{
+		"go.mod":           "module example.com/outer\n\ngo 1.21\n",
+		"sub/go.mod":       "module example.com/sub\n\ngo 1.21\n",
+		"sub/calc.go":      "package calc\n\nfunc Add(a, b int) int { return a + b }\n",
+		"sub/calc_test.go": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"Add\")\n\t}\n}\n",
+	}
+	for _, schemata := range []bool{false, true} {
+		t.Run(fmt.Sprintf("schemata=%v", schemata), func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range files {
+				path := filepath.Join(root, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Chdir(root)
+			viper.Set(configuration.UnleashWorkersKey, 1)
+			viper.Set(configuration.UnleashSchemataKey, schemata)
+			viper.Set(configuration.MutantTypeEnabledKey(mutator.ArithmeticBase), true)
+			defer viper.Reset()
+			mod, err := gomodule.Init("./sub")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.IsAbs(mod.Root) {
+				t.Fatalf("gomodule.Init(./sub) gave the absolute root %s: the test proves nothing", mod.Root)
+			}
+
+			results, err := run(context.Background(), mod, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []mutator.Status
+			for _, m := range results.Mutants {
+				got = append(got, m.Status())
+			}
+			if diff := cmp.Diff([]mutator.Status{mutator.Killed}, got); diff != "" {
+				t.Errorf("statuses mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestRunTestsTheModulesMutants runs a real module through run: its one
 // mutant is killed, and the source is left as it was.
 func TestRunTestsTheModulesMutants(t *testing.T) {

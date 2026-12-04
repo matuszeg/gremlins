@@ -213,6 +213,14 @@ func guardWorkers(changed []string) {
 }
 
 func run(ctx context.Context, mod gomodule.GoModule, workDir string) (report.Results, error) {
+	// The coverage gather changes into the module root, so a root relative to
+	// where gremlins started would name another directory after it.
+	root, err := filepath.Abs(mod.Root)
+	if err != nil {
+		return report.Results{}, fmt.Errorf("module root %s: %w", mod.Root, err)
+	}
+	mod.Root = root
+
 	fDiff, err := diff.New(mod)
 	if err != nil {
 		return report.Results{}, err
