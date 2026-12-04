@@ -140,17 +140,20 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 	return hashOf([]byte(strings.Join(parts, "\x00"))), true
 }
 
+// absentFile is what a file that is not there hashes to.
+const absentFile = "absent"
+
 // hashFileOrAbsent hashes one file's content. Absent is a fact about the
 // module, not a failure: a module with no go.sum has nothing pinned, one built
 // without a workspace has no go.work, and saying so consistently is enough. An
 // empty path is a file there is no reason to look for.
 func hashFileOrAbsent(path string) string {
 	if path == "" {
-		return "absent"
+		return absentFile
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the module root, or the workspace go itself reports
 	if err != nil {
-		return "absent"
+		return absentFile
 	}
 
 	return hashOf(data)
@@ -163,7 +166,7 @@ func hashFileOrAbsent(path string) string {
 func goModDirectives(path string) string {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: a main module's go.mod, as go reports it
 	if err != nil {
-		return "absent"
+		return absentFile
 	}
 	f, err := modfile.Parse(path, data, nil)
 	if err != nil {
