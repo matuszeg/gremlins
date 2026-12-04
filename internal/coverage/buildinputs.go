@@ -96,7 +96,8 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 	parts = append(parts, "flags\x00"+strings.Join(c.testBuildFlags(pkg), "\x00"))
 	parts = append(parts, "work\x00"+relativeTo(root, env.work))
 	parts = append(parts, "go.work\x00"+hashFileOrAbsent(workFile(env.work, "go.work")))
-	// The module's own go.mod and every workspace member's: only the lines
+	// The module's own go.mod, every workspace member's and every directory
+	// replacement's: only the lines
 	// that change what the toolchain does with source that did not change —
 	// go, toolchain and godebug. What the rest of a go.mod decides (require,
 	// replace, exclude, retract) is which version of each module is built,
@@ -110,9 +111,10 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 		parts = append(parts, "gomod\x00"+relativeTo(root, goMod)+"\x00"+goModDirectives(goMod))
 	}
 	// Each module outside the main modules that the binary links a package
-	// of, by path and version (and replacement), with the checksum go.sum or
-	// go.work.sum holds for it. The module cache is content-addressed by
-	// exactly that, so this pins every byte the binary is built from there.
+	// of, by path and version (and replacement), with the checksum the
+	// module's go.sum or go.work.sum holds for it, where one does. The module
+	// cache is content-addressed by path and version, so this pins every byte
+	// the binary is built from there.
 	// Hashing go.mod and go.sum whole did too, but it also moved with every
 	// requirement the binary does not link: a bump of one dependency re-mapped
 	// every package of the module, the ones that never import it included.
@@ -302,7 +304,8 @@ type depListing struct {
 	// sorted, whichever directory it lives in.
 	linked []string
 	// goMods is the go.mod of every main module the binary links a package
-	// of, sorted.
+	// of, and of every module it links that is replaced by a directory,
+	// sorted.
 	goMods []string
 	// modules is every module outside the main modules that the binary links
 	// a package of, as "path version", followed by " => path version" when
@@ -406,7 +409,11 @@ func (c *Coverage) listDependencies(pkg *testPackage) depListing {
 		if name := strings.TrimSpace(fields[3]); name != "" && importPath != "" {
 			c.pkgNames[importPath] = name
 		}
-		if goMod := strings.TrimSpace(fields[4]); main && goMod != "" {
+		// A main module's go.mod, and the go.mod of a module replaced by a
+		// directory: the go and godebug lines of both change what their
+		// unchanged source compiles to, and only a module cache's go.mod is
+		// pinned by its version.
+		if goMod := strings.TrimSpace(fields[4]); goMod != "" && (main || !under(goMod, env.modCache)) {
 			goMods[goMod] = true
 		}
 		if mod := strings.TrimSpace(fields[5]); !main && mod != "" {

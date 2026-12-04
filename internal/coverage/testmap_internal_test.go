@@ -553,6 +553,27 @@ func TestBuildInputsFollowOnlyTheLinkedModules(t *testing.T) {
 			t.Errorf("want %s to leave the inputs alone", name)
 		}
 	}
+	// A module replaced by a directory outside the module cache: its go.mod's
+	// go line changes what its unchanged source compiles to, although the
+	// linked package does not sit at the module's root.
+	replaced := filepath.Join(t.TempDir(), "x")
+	if err := os.MkdirAll(filepath.Join(replaced, "sub"), 0o750); err != nil {
+		t.Fatalf("cannot create the replacement: %v", err)
+	}
+	replacedWith := func(goLine string) string {
+		t.Helper()
+
+		if err := os.WriteFile(filepath.Join(replaced, "go.mod"), []byte("module example.org/x\n\n"+goLine+"\n"), 0o600); err != nil {
+			t.Fatalf("cannot write the replacement's go.mod: %v", err)
+		}
+
+		return inputsWith(baseMod, baseSum, linkedLine, "example.org/x/sub\t"+filepath.Join(replaced, "sub")+"\tfalse\tsub\t"+
+			filepath.Join(replaced, "go.mod")+"\texample.org/x v1.0.0 => "+replaced+" ")
+	}
+	if replacedWith("go 1.21") == replacedWith("go 1.22") {
+		t.Error("want the go line of a module replaced by a directory to change the inputs")
+	}
+
 	moved := map[string]string{
 		"a bump of a linked module": inputsWith(baseMod, baseSum,
 			strings.ReplaceAll(linkedLine, "v1.0.0", "v1.1.0")),
@@ -623,8 +644,10 @@ func TestBuildInputsChangeWithWhatIsLinked(t *testing.T) {
 	}
 
 	plain := inputsWith("module example.com/member\n\ngo 1.22\n", "module example.org/vendored\n")
-	if diff := cmp.Diff(plain, inputsWith("module example.com/member\n\ngo 1.22\n", "module example.org/vendored\n\ngo 1.25\n")); diff != "" {
-		t.Errorf("want a go.mod outside every main module left to go.sum, got the inputs moved:\n%s", diff)
+	// The vendored module sits outside the module cache, so nothing pins its
+	// go line but its go.mod: a change there changes what its source does.
+	if inputsWith("module example.com/member\n\ngo 1.22\n", "module example.org/vendored\n\ngo 1.25\n") == plain {
+		t.Error("want the go line of a module outside the module cache to change the inputs")
 	}
 	if inputsWith("module example.com/member\n\ngo 1.22\n\ngodebug panicnil=1\n", "module example.org/vendored\n") == plain {
 		t.Error("want a workspace member's go.mod to change the inputs")
