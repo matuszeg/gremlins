@@ -6,7 +6,7 @@ import (
 )
 
 // TestAdd writes out.txt into its working directory, as a test writing a
-// golden file or a cache does: a null run in the user's tree leaves it there.
+// golden file or a cache does: it shows where the null run ran.
 func TestAdd(t *testing.T) {
 	if err := os.WriteFile("out.txt", []byte("written\n"), 0o600); err != nil {
 		t.Fatal(err)

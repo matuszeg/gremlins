@@ -43,10 +43,6 @@ import (
 // bound.
 const nullRunOutputLimit = 64 << 10
 
-// nullCopyID is the work-directory dealer's identifier of the module copy the
-// null runs execute in.
-const nullCopyID = "schemata-null"
-
 // executeSchemata is executeTests under --schemata. It collects every mutant
 // first, because the schema build needs all of them: the runnable ones go to
 // Prepare, the ones it places run against the schema binaries, and every other
@@ -422,12 +418,10 @@ func (t schemaTargets) testsAt(dir string) []string {
 }
 
 // schemaNullRun is Prepare's null run: each binary runs the tests targets
-// selects in its package's directory of a copy of the module made for the
-// null runs, never in the user's own tree, where a test writing into its
-// directory would leave files behind. It gets the overlay that points the
-// copy's rewritten files at the schema build's, written into tmpDir, as a
-// mutant's run gets one for its worker copy. pkgDir is the package's
-// directory under the module root.
+// selects in its package's directory of the module, where a mutant's run
+// executes too. It gets the overlay that points the module's rewritten files
+// at the schema build's, written into tmpDir, as a mutant's run gets one.
+// pkgDir is the package's directory under the module root.
 func (m MutantExecutorDealer) schemaNullRun(ctx context.Context, tmpDir string, targets schemaTargets) schemata.NullRunFunc {
 	overlays := m.overlays
 	if overlays == nil {
@@ -449,22 +443,18 @@ func (m MutantExecutorDealer) schemaNullRun(ctx context.Context, tmpDir string, 
 	}
 }
 
-// nullRunDir maps pkgDir, a directory under the module root, to the same
-// directory in the null runs' copy of the module, and returns it with the
-// copy's absolute root.
+// nullRunDir checks that pkgDir is a directory under the module root and
+// returns it with that root, both absolute: the binary runs in a package
+// directory, and the overlay's keys must name the files the go command sees.
+// The root is relative when gremlins was given a relative package path.
 func (m MutantExecutorDealer) nullRunDir(pkgDir string) (string, string, error) {
 	rel, err := filepath.Rel(m.mod.Root, pkgDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("%s is not under the module root %s", pkgDir, m.mod.Root)
 	}
-	root, err := m.wdDealer.Copy(nullCopyID)
-	if err == nil {
-		// Absolute: the binary runs in a package directory, and the
-		// overlay's keys must name the files the go command sees.
-		root, err = filepath.Abs(root)
-	}
+	root, err := filepath.Abs(m.mod.Root)
 	if err != nil {
-		return "", "", fmt.Errorf("null run copy: %w", err)
+		return "", "", fmt.Errorf("module root: %w", err)
 	}
 
 	return filepath.Join(root, rel), root, nil

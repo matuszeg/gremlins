@@ -33,7 +33,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gremlins/gremlins/internal/engine/workdir"
 	"github.com/go-gremlins/gremlins/internal/log"
 	"github.com/go-gremlins/gremlins/internal/procgroup"
 )
@@ -42,20 +41,18 @@ import (
 // writing a binary: it has no test files.
 var ErrNoTestBinary = errors.New("schemata: package has no test binary (no test files)")
 
-// schemaDirID is the dealer identifier of the schema copy.
-const schemaDirID = "schemata"
-
 // waitDelay bounds how long a killed `go test -c` may hold its output open
 // through the compiler processes it started.
 const waitDelay = 5 * time.Second
 
-// Build is the schema build of a module: a pristine copy of it, the
-// rewritten files laid over the copy by the go command's -overlay, and the
-// test binaries built that way. Building through the overlay keeps every
-// path the binaries embed -- what runtime.Caller reports -- naming a file of
-// the copy, which holds the original source, as it does without schemata.
+// Build is the schema build of a module: the rewritten files the go
+// command's -overlay lays over the module's own, and the test binaries built
+// that way in the module itself, which is never written. Building through the
+// overlay keeps every path the binaries embed -- what runtime.Caller reports
+// -- naming a file of the module, which holds the original source, as it does
+// without schemata.
 type Build struct {
-	// Dir is the pristine copy of the module the binaries were built in.
+	// Dir is the absolute root of the module the binaries were built in.
 	Dir string
 	// Src holds each file Rewritten lists, at its path relative to the
 	// module root: the content the overlay lays over the module's file.
@@ -64,18 +61,18 @@ type Build struct {
 	// binary.
 	Binaries map[string]string
 	// Rewritten lists, sorted and relative to the module root, every file
-	// the copy rewrites or adds.
+	// the overlay rewrites or adds.
 	Rewritten []string
 	// NoTests holds each package that built without test files: it has no
 	// binary, and its run passes without reaching any mutant.
 	NoTests map[string]bool
 }
 
-// BuildAll copies the module at modRoot into workDir, writes the rewritten
-// files beside the copy -- rewritten maps a package's import path to the
-// files RewritePackage returned for it, keyed by absolute path under modRoot
-// -- and compiles the test binary of every package in testPkgs in the copy
-// with `go test -c -overlay`, which lays the rewritten files over the copy's,
+// BuildAll writes the rewritten files into workDir -- rewritten maps a
+// package's import path to the files RewritePackage returned for it, keyed by
+// absolute path under modRoot -- and compiles the test binary of every
+// package in testPkgs in the module at modRoot with `go test -c -overlay`,
+// which lays the rewritten files over the module's without writing them,
 // at most runtime.GOMAXPROCS(0) at a time, all within timeout (a path listed
 // twice is built once). A package whose build was cut off -- by timeout or
 // a signal -- is built once more, at most half as many
@@ -85,14 +82,14 @@ type Build struct {
 // keep theirs. A build error's first line says whether the package does not
 // compile, timed out or was killed, and whether that was after a retry. A
 // package that builds without test files is in Build.NoTests, with neither.
-// If the module cannot be copied, every package has that error.
+// If the module root cannot be made absolute, every package has that error.
 func BuildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[string]map[string][]byte,
 	testPkgs []string, timeout time.Duration,
 ) (Build, map[string]error) {
 	return buildAll(ctx, modRoot, workDir, tags, rewritten, testPkgs, timeout, buildTest)
 }
 
-// buildFunc compiles the test binary of pkg, in the module copy dir with the
+// buildFunc compiles the test binary of pkg, in the module dir with the
 // overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR:
 // buildTest's signature, and the seam the tests replace it through.
 type buildFunc func(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error
@@ -117,9 +114,9 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: work dir: %w", err))
 	}
-	dir, err := workdir.NewCachedDealer(workDir, workdir.WithSource(modRoot)).Copy(schemaDirID)
+	dir, err := filepath.Abs(modRoot)
 	if err != nil {
-		return failAll(fmt.Errorf("schemata: copy %s: %w", modRoot, err))
+		return failAll(fmt.Errorf("schemata: module root: %w", err))
 	}
 	binDir, err := os.MkdirTemp(workDir, "schemata-bin-*")
 	if err != nil {
@@ -332,7 +329,7 @@ func writeFiles(modRoot, dir string, files map[string][]byte) ([]string, error) 
 }
 
 // writeOverlay writes, into workDir, the go command's overlay file that lays
-// each file rels names in src over the same file in the module copy dir, and
+// each file rels names in src over the same file in the module dir, and
 // returns its path.
 func writeOverlay(workDir, dir, src string, rels []string) (string, error) {
 	replace := make(map[string]string, len(rels))
@@ -358,7 +355,7 @@ func writeOverlay(workDir, dir, src string, rels []string) (string, error) {
 	return f.Name(), nil
 }
 
-// buildTest compiles the test binary of pkg, in the module copy dir with the
+// buildTest compiles the test binary of pkg, in the module dir with the
 // overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR. The go command runs in its own
 // process group, and the deadline kills the whole group: killing only the go
 // command would leave its compile and link processes running, competing with

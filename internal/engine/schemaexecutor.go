@@ -49,12 +49,12 @@ const schemaBackstopGrace = 5 * time.Second
 // the schema build b is id, by running b's prebuilt test binaries with that
 // mutant switched on, instead of mutating the source and running go test.
 //
-// The executor never modifies the worker's copy of the module, which keeps
-// the original source: the binaries run in it so that tests reading source
-// files or testdata see what they always see. A selected package with no
-// binary in b, or a run in integration mode, is not guessed at: the mutant is
-// handed whole to the executor NewExecutor returns, and judged exactly as
-// without schemata.
+// The executor never modifies the module: the binaries run in its own package
+// directories, as go test does without schemata, so that tests reading source
+// files, testdata or files beside the module see what they always see. A
+// selected package with no binary in b, or a run in integration mode, is not
+// guessed at: the mutant is handed whole to the executor NewExecutor returns,
+// and judged exactly as without schemata.
 func (m MutantExecutorDealer) NewSchemaExecutor(mut mutator.Mutator, id int, b *schemata.Build,
 	outCh chan<- mutator.Mutator, wg *sync.WaitGroup,
 ) workerpool.Executor {
@@ -101,11 +101,10 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 		return
 	}
 	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
-	rootDir, err := m.wdDealer.Copy(workerName)
-	if err != nil {
-		log.Errorf("failed to get working directory for worker %s: %v", workerName, err)
-		panic(fmt.Sprintf("failed to get working directory for worker %s: %v", workerName, err))
-	}
+	// The binaries run in the module itself. Absolute, like every path a
+	// binary run is given: it runs in a package directory, and the overlay's
+	// keys must name the files the go command sees.
+	rootDir, err := filepath.Abs(m.module.Root)
 	m.mutant.SetWorkdir(filepath.Join(rootDir, m.module.CallingDir))
 
 	if m.mutant.Status() == mutator.NotCovered || m.mutant.Status() == mutator.Skipped || m.dryRun {
@@ -114,17 +113,13 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 
 		return
 	}
-
-	sel := m.selectTests(m.mutant.Pkg())
-	// Absolute, like every path a binary run is given: it runs in a package
-	// directory, and the overlay's keys must name the files the go command
-	// sees.
-	rootDir, err = filepath.Abs(rootDir)
 	if err != nil {
 		s.fallBack(w, err.Error())
 
 		return
 	}
+
+	sel := m.selectTests(m.mutant.Pkg())
 	runs, err := s.plan(rootDir, sel)
 	if err == nil {
 		var overlay string
@@ -139,9 +134,9 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 		return
 	}
 
-	// The reach file sits in the work directory, outside every module copy,
-	// where no test walking its package's tree sees it; the worker's name
-	// keeps two workers judging one mutant apart.
+	// The reach file sits in the work directory, outside the module, where
+	// no test walking its package's tree sees it; the worker's name keeps
+	// two workers judging one mutant apart.
 	// Absolute: the binary runs in its package's directory.
 	reach, err := filepath.Abs(filepath.Join(m.wdDealer.WorkDir(), "schemata-reached-"+workerName+"-"+strconv.Itoa(s.id)))
 	if err != nil {
@@ -176,7 +171,7 @@ type binaryRun struct {
 }
 
 // plan resolves each selected package to its binary and its directory in the
-// worker copy, in selection order. A package with no test files has no run:
+// module, in selection order. A package with no test files has no run:
 // legacy's go test reports it "? pkg [no test files]" and passes it, which is
 // a pass without reach. Any other package it cannot resolve fails the whole
 // plan: running the others alone could miss the test that kills the mutant.
@@ -487,14 +482,13 @@ func overlayGOFLAGS(overlay string) string {
 	return "GOFLAGS=" + strings.TrimSpace(os.Getenv("GOFLAGS")+" -overlay="+overlay)
 }
 
-// overlayCache holds, per schema build and worker copy, the overlay file that
-// points the worker copy's rewritten files at the schema build's. A test that
+// overlayCache holds, per schema build and module root, the overlay file that
+// points the module's rewritten files at the schema build's. A test that
 // runs the go command itself then builds what the binary was built from.
 type overlayCache struct {
 	files map[overlayKey]string
-	// errs holds the failure of a worker copy's overlay: it is not tried
-	// again for each of the worker's mutants, which would each fail the
-	// same way and log it once more.
+	// errs holds the failure of an overlay: it is not tried again for
+	// each mutant, which would each fail the same way and log it once more.
 	errs map[overlayKey]error
 	mu   sync.Mutex
 }
@@ -508,7 +502,7 @@ func newOverlayCache() *overlayCache {
 	return &overlayCache{files: map[overlayKey]string{}, errs: map[overlayKey]error{}}
 }
 
-// get returns the overlay file of build for the worker copy root, writing it
+// get returns the overlay file of build for the module root, writing it
 // into tmpDir the first time it is asked for. A failure is remembered, and
 // returned again, for the same build and root.
 func (c *overlayCache) get(build *schemata.Build, root, tmpDir string) (string, error) {
@@ -537,7 +531,8 @@ func (c *overlayCache) get(build *schemata.Build, root, tmpDir string) (string, 
 // and returns its path. build.Dir is in it because the binaries were built
 // there: runtime.Caller in a test names a file of build.Dir, and a test that
 // runs the go command from that directory must build the rewrite, as it
-// builds the mutated worker copy without schemata.
+// builds the mutated module without schemata. Both are normally the module
+// root.
 func writeOverlayFile(build *schemata.Build, root, tmpDir string) (string, error) {
 	replace := make(map[string]string, 2*len(build.Rewritten))
 	for _, rel := range build.Rewritten {

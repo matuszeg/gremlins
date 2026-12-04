@@ -32,13 +32,8 @@ import (
 //	Get returns the directory of a worker.
 //	Clean removes all the created directories.
 //	WorkDir returns the directory they are created in.
-//
-// A fourth, Copy, serves the schemata build, which runs in a copy of the
-// module: it is a fork-only addition, so that the overlay path above stays
-// as upstream has it.
 type Dealer interface {
 	Get(idf string) (string, error)
-	Copy(idf string) (string, error)
 	Clean()
 	WorkDir() string
 }
@@ -48,34 +43,18 @@ type Dealer interface {
 type CachedDealer struct {
 	mutex   *sync.RWMutex
 	cache   map[string]string
-	copies  map[string]string
 	workDir string
-	srcDir  string
-}
-
-// Option configures a CachedDealer.
-type Option func(*CachedDealer)
-
-// WithSource names the directory Copy makes full copies of.
-func WithSource(srcDir string) Option {
-	return func(cd *CachedDealer) { cd.srcDir = srcDir }
 }
 
 // NewCachedDealer instantiates a new Dealer that keeps a cache of the
 // instantiated folders, created in workDir. Every time a directory is
 // requested with the same identifier, the same folder reference is returned.
-func NewCachedDealer(workDir string, opts ...Option) *CachedDealer {
-	cd := &CachedDealer{
+func NewCachedDealer(workDir string) *CachedDealer {
+	return &CachedDealer{
 		mutex:   &sync.RWMutex{},
 		cache:   make(map[string]string),
-		copies:  make(map[string]string),
 		workDir: workDir,
 	}
-	for _, opt := range opts {
-		opt(cd)
-	}
-
-	return cd
 }
 
 // Get provides the empty directory of the worker idf.
@@ -102,16 +81,13 @@ func (cd *CachedDealer) WorkDir() string {
 
 // Clean frees all the cached folders and removes all of them from disk.
 func (cd *CachedDealer) Clean() {
-	for _, folders := range []map[string]string{cd.cache, cd.copies} {
-		for _, v := range folders {
-			err := os.RemoveAll(v)
-			if err != nil {
-				log.Errorf("impossible to remove temporary folder %s: %s\n", v, err)
-			}
+	for _, v := range cd.cache {
+		err := os.RemoveAll(v)
+		if err != nil {
+			log.Errorf("impossible to remove temporary folder %s: %s\n", v, err)
 		}
 	}
 	cd.cache = make(map[string]string)
-	cd.copies = make(map[string]string)
 }
 
 func (cd *CachedDealer) fromCache(idf string) (string, bool) {

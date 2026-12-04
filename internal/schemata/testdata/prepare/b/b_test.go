@@ -11,8 +11,8 @@ func TestSub(t *testing.T) {
 	}
 }
 
-// TestReadsOriginalSource passes only in the package's original directory:
-// the schema copy also holds the generated helper file.
+// TestReadsOriginalSource passes only where the package directory holds the
+// original files alone: the generated helper file must stay in the overlay.
 func TestReadsOriginalSource(t *testing.T) {
 	m, err := filepath.Glob("*.go")
 	if err != nil {

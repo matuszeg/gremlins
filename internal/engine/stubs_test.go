@@ -99,11 +99,6 @@ func (d dealerStub) Get(idf string) (string, error) {
 	return d.fnGet(idf)
 }
 
-// Copy is Get: the stub has no module to copy, only a directory per worker.
-func (d dealerStub) Copy(idf string) (string, error) {
-	return d.fnGet(idf)
-}
-
 func (dealerStub) Clean() {}
 
 // WorkDir is a directory that exists on every platform: it becomes GOTMPDIR

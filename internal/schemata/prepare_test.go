@@ -233,6 +233,18 @@ func nettedLine(n schemata.NetEntry, short string) string {
 	return fmt.Sprintf("schemata: %s at %s goes through the per-mutant path: %s\n", n.Mutator.Type(), n.Mutator.Position(), short)
 }
 
+// checkBuiltInModule requires plan built in the module itself, through the
+// overlay, which writes nothing there: the module is as before shows it.
+func checkBuiltInModule(t *testing.T, mod gomodule.GoModule, before gomodule.Snapshot, plan schemata.Plan) {
+	t.Helper()
+	if changed := before.Changed(gomodule.TakeSnapshot(mod.Root)); len(changed) != 0 {
+		t.Errorf("Prepare changed the module: %v", changed)
+	}
+	if plan.Build.Dir != mod.Root {
+		t.Errorf("built in %s, want the module root %s", plan.Build.Dir, mod.Root)
+	}
+}
+
 // TestPrepare is not parallel: it captures the process-wide log.
 func TestPrepare(t *testing.T) {
 	mod := prepareModule(t)
@@ -255,10 +267,12 @@ func TestPrepare(t *testing.T) {
 	log.Init(&out, &eOut)
 	defer log.Reset()
 
+	before := gomodule.TakeSnapshot(mod.Root)
 	plan, err := schemata.Prepare(context.Background(), mod, workDir, "", in, ownPackage, 2*time.Minute, 0, runs.run)
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkBuiltInModule(t, mod, before, plan)
 	checkAccounting(t, in, plan)
 
 	g := byPkg(plan)
@@ -303,8 +317,8 @@ func TestPrepare(t *testing.T) {
 		if !ok {
 			t.Fatalf("no binary for %s", p)
 		}
-		if !strings.HasPrefix(bin, workDir) || !strings.HasPrefix(plan.Build.Dir, workDir) {
-			t.Errorf("build output %s / %s is outside workDir %s", bin, plan.Build.Dir, workDir)
+		if !strings.HasPrefix(bin, workDir) || !strings.HasPrefix(plan.Build.Src, workDir) {
+			t.Errorf("build output %s / %s is outside workDir %s", bin, plan.Build.Src, workDir)
 		}
 		// The null run gets the build, for the overlay its go commands need.
 		got := runs.builds[bin]
@@ -843,8 +857,9 @@ func TestARedNullRunNamesItsTestsAndOverridesOtherReasons(t *testing.T) {
 }
 
 // TestANullRunThatCouldNotStartIsNotARedTest fails b's null run before its
-// binary ran, as a broken copy or overlay does: nothing is known about b's
-// tests, so its mutants take the per-mutant path, never a no-verdict reason.
+// binary ran, as a directory outside the module or a failed overlay does:
+// nothing is known about b's tests, so its mutants take the per-mutant path,
+// never a no-verdict reason.
 //
 // It is not parallel: it captures the process-wide log.
 func TestANullRunThatCouldNotStartIsNotARedTest(t *testing.T) {
