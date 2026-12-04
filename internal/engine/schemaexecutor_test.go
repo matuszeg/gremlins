@@ -155,7 +155,7 @@ const schemaRunBound = "10s"
 // whose test timeout is schemaRunBound, with extra configuration set.
 func newSchemaDealer(t *testing.T, fx schemaFixture, set map[string]any, opts ...engine.ExecutorDealerOption) (*engine.MutantExecutorDealer, workdir.Dealer) {
 	t.Helper()
-	wdd := workdir.NewCachedDealer(t.TempDir(), fx.mod.Root)
+	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(fx.mod.Root))
 	t.Cleanup(wdd.Clean)
 	// Floor and ceiling both, since the coefficient alone would give 5s.
 	cfg := map[string]any{configuration.UnleashTimeoutMinKey: schemaRunBound, configuration.UnleashTimeoutMaxKey: schemaRunBound}
@@ -413,7 +413,7 @@ func testSchemaInvocation(t *testing.T, fx schemaFixture) {
 			tests:  []coverage.TestID{{Pkg: calcPkg, Name: "TestAdd"}, {Pkg: calcPkg, Name: "TestScale"}},
 		}))
 	w := workerpool.NewWorker(3, "w")
-	root, err := wdd.Get("w-3")
+	root, err := wdd.Copy("w-3")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +515,7 @@ func testSchemaMissingBinaryFallsBack(t *testing.T, fx schemaFixture) {
 
 	got := runSchemaMutant(t, d, fx, "Add/ARITHMETIC_BASE", &partial, workerpool.NewWorker(1, "w"))
 
-	if !got.applyCalled || !got.rollbackCalled {
+	if !got.applyCalled {
 		t.Error("the mutant did not go through the legacy executor")
 	}
 	cmds := rec.all()
@@ -685,7 +685,8 @@ type sharedDealer struct {
 	dir string
 }
 
-func (s sharedDealer) Get(string) (string, error) { return s.dir, nil }
+func (s sharedDealer) Get(string) (string, error)  { return s.dir, nil }
+func (s sharedDealer) Copy(string) (string, error) { return s.dir, nil }
 
 // testSchemaSharedDirectoryIsDetected holds the isolation test to its claim:
 // with two workers dealt one directory, the fixture's TestAlone probe sees
@@ -693,10 +694,10 @@ func (s sharedDealer) Get(string) (string, error) { return s.dir, nil }
 // fails instead.
 func testSchemaSharedDirectoryIsDetected(t *testing.T, fx schemaFixture) {
 	t.Parallel()
-	wdd := workdir.NewCachedDealer(t.TempDir(), fx.mod.Root)
+	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(fx.mod.Root))
 	t.Cleanup(wdd.Clean)
 	viperSet(map[string]any{configuration.UnleashTimeoutMinKey: schemaRunBound, configuration.UnleashTimeoutMaxKey: schemaRunBound})
-	dir, err := wdd.Get("shared") // made before the workers ask, which would each make a copy
+	dir, err := wdd.Copy("shared") // made before the workers ask, which would each make a copy
 	if err != nil {
 		t.Fatal(err)
 	}

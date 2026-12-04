@@ -260,7 +260,7 @@ func TestSchemaNullRun(t *testing.T) {
 		root, work := t.TempDir(), symlinkTo(t, t.TempDir())
 		d := dealer
 		d.mod = gomodule.GoModule{Name: "m", Root: root}
-		wdd := workdir.NewCachedDealer(work, root)
+		wdd := workdir.NewCachedDealer(work, workdir.WithSource(root))
 		d.wdDealer = wdd
 		build := &schemata.Build{
 			Dir: filepath.Join(work, "schemata"), Src: filepath.Join(work, "schema"),
@@ -277,7 +277,7 @@ func TestSchemaNullRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		copyRoot, err := wdd.Get(nullCopyID)
+		copyRoot, err := wdd.Copy(nullCopyID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -355,7 +355,7 @@ func TestSchemaNullRunLeavesTheModuleTree(t *testing.T) {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("the fixture already holds %s: %v", out, err)
 	}
-	wdd := workdir.NewCachedDealer(t.TempDir(), mod.Root)
+	wdd := workdir.NewCachedDealer(t.TempDir(), workdir.WithSource(mod.Root))
 	defer wdd.Clean()
 	d := NewExecutorDealer(mod, wdd, time.Second)
 	abs, err := absModule(mod)
@@ -443,9 +443,10 @@ func testNullRunInvocation(t *testing.T, d MutantExecutorDealer) {
 // wdStub is a workdir.Dealer over one directory.
 type wdStub struct{ dir string }
 
-func (w wdStub) Get(string) (string, error) { return w.dir, nil }
-func (wdStub) Clean()                       {}
-func (w wdStub) WorkDir() string            { return w.dir }
+func (w wdStub) Get(string) (string, error)  { return w.dir, nil }
+func (w wdStub) Copy(string) (string, error) { return w.dir, nil }
+func (wdStub) Clean()                        {}
+func (w wdStub) WorkDir() string             { return w.dir }
 
 // TestSchemaFallbacksAreCountedAndLogged checks that a mutant the schema
 // executor hands to the legacy path is counted and named in the log.

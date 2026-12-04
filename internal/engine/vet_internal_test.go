@@ -110,7 +110,7 @@ func TestMutantsAreRunWithVetDisabled(t *testing.T) {
 	}
 
 	sut := &mutantExecutor{testExecutionTime: vetZooRunBound}
-	args := sut.getTestArgs(testRun{pkgs: []string{"./..."}})
+	args := sut.getTestArgs("", testRun{pkgs: []string{"./..."}})
 	if !slices.Contains(args, vetOff) {
 		t.Fatalf("gremlins does not pass %s to go test; args were %v", vetOff, args)
 	}

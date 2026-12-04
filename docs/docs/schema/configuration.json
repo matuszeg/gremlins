@@ -4,15 +4,15 @@
   "title": "The Gremlins configuration schema",
   "type": "object",
   "properties": {
+    "silent": {
+      "title": "Silent mode",
+      "description": "All the STDOUT output is suppressed",
+      "type": "boolean",
+      "default": false
+    },
     "unleash": {
       "type": "object",
       "properties": {
-        "silent": {
-          "title": "Silent mode",
-          "description": "All the STDOUT output is suppressed",
-          "type": "boolean",
-          "default": false
-        },
         "dry-run": {
           "title": "Dry-run mode",
           "description": "Searches for mutants but doesn't execute the tests",
@@ -95,9 +95,160 @@
                 10
               ]
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        "integration": {
+          "title": "Integration mode",
+          "description": "Runs the whole test suite for each mutant",
+          "type": "boolean",
+          "default": false
+        },
+        "diff": {
+          "title": "Diff",
+          "description": "Tests only the mutants in code changed against this git branch or commit",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "origin/main"
+          ]
+        },
+        "output-statuses": {
+          "title": "Output statuses",
+          "description": "Prints only mutants with these statuses, from the letters 'lctkvsre'",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "lt"
+          ]
+        },
+        "output-diff-statuses": {
+          "title": "Output diff statuses",
+          "description": "Prints a diff for mutants with these statuses, from the letters 'lk'",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "l"
+          ]
+        },
+        "workers": {
+          "title": "Workers",
+          "description": "The number of workers; 0 uses the number of CPUs",
+          "type": "integer",
+          "default": 0
+        },
+        "test-cpu": {
+          "title": "Test CPU",
+          "description": "The number of CPUs each test run may use; 0 enforces none",
+          "type": "integer",
+          "default": 0
+        },
+        "timeout-coefficient": {
+          "title": "Timeout coefficient",
+          "description": "The coefficient by which the timeout is increased; 0 uses the default",
+          "type": "integer",
+          "default": 0
+        },
+        "timeout-min": {
+          "title": "Timeout min",
+          "description": "The floor under each mutant's timeout, with a unit",
+          "type": "string",
+          "default": "0s",
+          "examples": [
+            "30s"
+          ]
+        },
+        "test-memory-limit": {
+          "title": "Test memory limit",
+          "description": "The cap on each mutant's test memory, in bytes with an optional M or G suffix",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "2G"
+          ]
+        },
+        "fail-on": {
+          "title": "Fail on",
+          "description": "A comma-separated list of statuses that fail the run, from 'timed-out' and 'errored'",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "timed-out,errored"
+          ]
+        },
+        "cross-package": {
+          "title": "Cross package",
+          "description": "Also runs the tests of the packages that depend on the mutated one",
+          "type": "boolean",
+          "default": false
+        },
+        "test-selection": {
+          "title": "Test selection",
+          "description": "Runs only the tests that execute the mutated line",
+          "type": "boolean",
+          "default": false
+        },
+        "exclude-files": {
+          "title": "Exclude files",
+          "description": "File path regular expressions to leave out of the run",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "timeout-max": {
+          "title": "Timeout max",
+          "description": "An absolute ceiling on a single mutant's test run, with a unit; empty means no ceiling",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "15s"
+          ]
+        },
+        "compile-allowance": {
+          "title": "Compile allowance",
+          "description": "The time a mutant may take to compile, with a unit, on top of the bound on its test run; empty uses the default",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "2m"
+          ]
+        },
+        "map-workers": {
+          "title": "Map workers",
+          "description": "How many of a test binary's tests a cold test map runs at once; 1 runs them one at a time",
+          "type": "integer",
+          "default": 1
+        },
+        "schemata": {
+          "title": "Schemata",
+          "description": "Compile every mutant into one set of test binaries and switch between them at run time; false restores one build per mutant",
+          "type": "boolean",
+          "default": true
+        },
+        "schemata-build-timeout": {
+          "title": "Schemata build timeout",
+          "description": "The bound on the one schemata build of a whole run, with a unit; empty derives it from the compile allowance",
+          "type": "string",
+          "default": "",
+          "examples": [
+            "30m"
+          ]
+        },
+        "on-shutdown-status": {
+          "title": "On shutdown status",
+          "description": "The status recorded for in-flight mutants when the run is cancelled",
+          "type": "string",
+          "default": "not-run",
+          "enum": [
+            "not-run",
+            "timed-out",
+            "lived"
+          ]
         }
-      }
+      },
+      "additionalProperties": false
     },
     "mutants": {
       "title": "Supported mutants",
@@ -115,7 +266,8 @@
               "type": "boolean",
               "default": true
             }
-          }
+          },
+          "additionalProperties": false
         },
         "conditionals-boundary": {
           "title": "The conditionals-boundary Schema",
@@ -129,7 +281,8 @@
               "type": "boolean",
               "default": true
             }
-          }
+          },
+          "additionalProperties": false
         },
         "conditionals-negation": {
           "title": "The conditionals-negation Schema",
@@ -143,7 +296,8 @@
               "type": "boolean",
               "default": true
             }
-          }
+          },
+          "additionalProperties": false
         },
         "increment-decrement": {
           "title": "The increment-decrement Schema",
@@ -157,7 +311,8 @@
               "type": "boolean",
               "default": true
             }
-          }
+          },
+          "additionalProperties": false
         },
         "invert-negatives": {
           "title": "The invert-negatives Schema",
@@ -171,7 +326,8 @@
               "type": "boolean",
               "default": true
             }
-          }
+          },
+          "additionalProperties": false
         },
         "invert-loopctrl": {
           "title": "The invert-loopctrl Schema",
@@ -185,7 +341,8 @@
               "type": "boolean",
               "default": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "invert-assignments": {
           "title": "The invert-assignments Schema",
@@ -199,7 +356,8 @@
               "type": "boolean",
               "default": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "invert-bitwise": {
           "title": "The invert-bitwise Schema",
@@ -213,7 +371,8 @@
               "type": "boolean",
               "default": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "invert-bwassign": {
           "title": "The invert-bwassign Schema",
@@ -227,7 +386,8 @@
               "type": "boolean",
               "default": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "remove-self-assignments": {
           "title": "The remove-self-assignments Schema",
@@ -241,9 +401,27 @@
               "type": "boolean",
               "default": false
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        "invert-logical": {
+          "title": "The invert-logical Schema",
+          "type": "object",
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     }
-  }
+  },
+  "additionalProperties": false
 }
