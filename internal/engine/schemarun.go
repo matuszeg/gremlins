@@ -443,15 +443,21 @@ func (m MutantExecutorDealer) schemaNullRun(ctx context.Context, tmpDir string, 
 	}
 }
 
-// nullRunDir checks that pkgDir is a directory under the module root, whose
-// absolute path m.mod.Root holds, and returns it with that root.
+// nullRunDir checks that pkgDir is a directory under the module root and
+// returns it with that root, both absolute: the binary runs in a package
+// directory, and the overlay's keys must name the files the go command sees.
+// The root is relative when gremlins was given a relative package path.
 func (m MutantExecutorDealer) nullRunDir(pkgDir string) (string, string, error) {
 	rel, err := filepath.Rel(m.mod.Root, pkgDir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("%s is not under the module root %s", pkgDir, m.mod.Root)
 	}
+	root, err := filepath.Abs(m.mod.Root)
+	if err != nil {
+		return "", "", fmt.Errorf("module root: %w", err)
+	}
 
-	return filepath.Join(m.mod.Root, rel), m.mod.Root, nil
+	return filepath.Join(root, rel), root, nil
 }
 
 // nullRun runs the test binary bin in dir with no mutant switched on, the

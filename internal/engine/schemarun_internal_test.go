@@ -584,3 +584,25 @@ func TestSchemaMutantRunIsInTheDirectoryAsNamed(t *testing.T) {
 		t.Errorf("mutant run dir = %s, want %s as named", got, dir)
 	}
 }
+
+// A module named by a relative root (gremlins unleash ./pkg finds "." as the
+// root) still gets an absolute run directory and root: the null run's overlay
+// keys must name the files the go command sees.
+func TestSchemaNullRunDirIsAbsoluteForARelativeRoot(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := MutantExecutorDealer{mod: gomodule.GoModule{Name: "m", Root: "."}}
+
+	dir, root, err := d.nullRunDir("calc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root != wd {
+		t.Errorf("root = %q, want %q", root, wd)
+	}
+	if want := filepath.Join(wd, "calc"); dir != want {
+		t.Errorf("dir = %q, want %q", dir, want)
+	}
+}
