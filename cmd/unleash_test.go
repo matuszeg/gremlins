@@ -179,6 +179,11 @@ func TestUnleash(t *testing.T) {
 			defValue: "1",
 		},
 		{
+			name:     "recheck-kills",
+			flagType: "bool",
+			defValue: "false",
+		},
+		{
 			name:     "test-cpu",
 			flagType: "int",
 			defValue: "0",

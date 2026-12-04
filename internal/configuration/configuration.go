@@ -65,6 +65,9 @@ const (
 	UnleashOnShutdownStatusKey     = "unleash.on-shutdown-status"
 	UnleashFailOnKey               = "unleash.fail-on"
 	UnleashMapWorkersKey           = "unleash.map-workers"
+	// UnleashRecheckKillsKey re-runs a KILLED mutant's tests once before the
+	// kill is booked.
+	UnleashRecheckKillsKey = "unleash.recheck-kills"
 )
 
 const (

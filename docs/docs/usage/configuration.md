@@ -69,6 +69,7 @@ unleash:
   test-selection: false
   cross-package: false
   map-workers: 1
+  recheck-kills: false
   schemata: true
   schemata-build-timeout: ""
   on-shutdown-status: not-run

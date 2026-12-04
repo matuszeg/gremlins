@@ -152,7 +152,13 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 
 	defer m.wg.Done()
 	s.counts.judged.Add(1)
-	m.mutant.SetStatus(s.runAll(reach, sel.tests, runs))
+	status := s.runAll(reach, sel.tests, runs)
+	if m.recheckKills {
+		status = recheckKill(m.runCtx, m.mutant.Position(), status, func() mutator.Status {
+			return s.runAll(reach, sel.tests, runs)
+		})
+	}
+	m.mutant.SetStatus(status)
 	m.outCh <- m.mutant
 }
 
