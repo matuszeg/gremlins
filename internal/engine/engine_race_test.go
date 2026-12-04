@@ -112,11 +112,8 @@ type applyingExecutor struct {
 func (e *applyingExecutor) Start(_ *workerpool.Worker) {
 	defer e.wg.Done()
 	e.mut.SetWorkdir(e.d.workDir)
-	if err := e.mut.Apply(); err != nil {
+	if _, err := e.mut.Apply(e.d.t.TempDir()); err != nil {
 		e.d.t.Errorf("apply: %v", err)
-	}
-	if err := e.mut.Rollback(); err != nil {
-		e.d.t.Errorf("rollback: %v", err)
 	}
 	e.d.once.Do(func() { close(e.d.applied) })
 	e.outCh <- e.mut

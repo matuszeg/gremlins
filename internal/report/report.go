@@ -104,6 +104,7 @@ func newReport(results Results) (*reportStatus, bool) {
 	rep.files = make(map[string][]internal.Mutation)
 	for _, m := range results.Mutants {
 		rep.files[m.Position().Filename] = append(rep.files[m.Position().Filename], internal.Mutation{
+			ID:     m.ID(),
 			Line:   m.Position().Line,
 			Column: m.Position().Column,
 			Type:   m.Type().String(),
@@ -371,7 +372,11 @@ func Mutant(m mutator.Mutator) {
 	case mutator.Errored:
 		status = fgRed(m.Status())
 	}
-	log.Infof("%s%s %s at %s\n", padding(m.Status()), status, m.Type(), m.Position())
+	id := ""
+	if m.ID() != "" {
+		id = " [" + m.ID() + "]"
+	}
+	log.Infof("%s%s %s at %s%s\n", padding(m.Status()), status, m.Type(), m.Position(), id)
 	reportTestsRun(m)
 }
 
@@ -461,23 +466,8 @@ func generateDiff(m mutator.Mutator) ([]string, error) {
 	return diffBuilder, nil
 }
 
+// padding right-aligns a status in 12 columns. strings.Repeat has no loop for
+// a mutant to make endless, which would grow the string until memory ran out.
 func padding(s mutator.Status) string {
-	return strings.Repeat(" ", statusColumnWidth-len(s.String()))
-}
-
-// statusColumnWidth is the column the status name is right-aligned in: the
-// longest status name, plus one space to separate it from what follows. Derived
-// from mutator.Statuses rather than declared, so adding a status cannot leave a
-// literal behind that silently stops padding every line.
-var statusColumnWidth = longestStatusNameLen() + 1
-
-func longestStatusNameLen() int {
-	longest := 0
-	for _, s := range mutator.Statuses {
-		if n := len(s.String()); n > longest {
-			longest = n
-		}
-	}
-
-	return longest
+	return strings.Repeat(" ", max(12-len(s.String()), 0))
 }

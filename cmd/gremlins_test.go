@@ -66,8 +66,7 @@ func TestExecute(t *testing.T) {
 		}
 	})
 
-	// The command line is the one given, never the test binary's own
-	// os.Args, which gremlins starts with flags and arguments of its own.
+	// The command line is the one given, never the test binary's own os.Args.
 	t.Run("runs the command line it is given", func(t *testing.T) {
 		err := execute(context.Background(), "1.2.3", []string{"no-such-command"})
 		if err == nil {

@@ -117,7 +117,7 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: work dir: %w", err))
 	}
-	dir, err := workdir.NewCachedDealer(workDir, modRoot).Get(schemaDirID)
+	dir, err := workdir.NewCachedDealer(workDir, workdir.WithSource(modRoot)).Copy(schemaDirID)
 	if err != nil {
 		return failAll(fmt.Errorf("schemata: copy %s: %w", modRoot, err))
 	}

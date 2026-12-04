@@ -14,60 +14,71 @@
  *    limitations under the License.
  */
 
-// Package workdir manages temporary working directories for isolated mutation testing.
+// Package workdir manages the temporary directories workers write mutants into.
 package workdir
 
 import (
-	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"github.com/go-gremlins/gremlins/internal/log"
 )
 
-// Dealer is the responsible for creating and returning the reference
-// to a workdir to use during mutation testing instead of the actual
-// source code.
+// Dealer gives each worker a directory of its own, where it writes the files
+// of the mutant it is testing.
 //
-// It has two methods:
+// It has three methods:
 //
-//		Get that returns a folder name that will be used by Gremlins as workdir.
-//	    Clean that must be called to remove all the created folders.
+//	Get returns the directory of a worker.
+//	Clean removes all the created directories.
+//	WorkDir returns the directory they are created in.
+//
+// A fourth, Copy, serves the schemata build, which runs in a copy of the
+// module: it is a fork-only addition, so that the overlay path above stays
+// as upstream has it.
 type Dealer interface {
 	Get(idf string) (string, error)
+	Copy(idf string) (string, error)
 	Clean()
 	WorkDir() string
 }
 
-// CachedDealer is the implementation of the Dealer interface, responsible
-// for creating a working directory of a source directory. It allows
-// Gremlins not to work in the actual source directory messing up
-// with the source code files.
+// CachedDealer is the implementation of the Dealer interface. The module is
+// never copied: the go command lays a mutant's files over the module's.
 type CachedDealer struct {
 	mutex   *sync.RWMutex
 	cache   map[string]string
+	copies  map[string]string
 	workDir string
 	srcDir  string
 }
 
-// NewCachedDealer instantiates a new Dealer that keeps a cache of the
-// instantiated folders. Every time a new working directory is requested
-// with the same identifier, the same folder reference is returned.
-func NewCachedDealer(workDir, srcDir string) *CachedDealer {
-	dealer := &CachedDealer{
-		mutex:   &sync.RWMutex{},
-		cache:   make(map[string]string),
-		workDir: workDir,
-		srcDir:  srcDir,
-	}
+// Option configures a CachedDealer.
+type Option func(*CachedDealer)
 
-	return dealer
+// WithSource names the directory Copy makes full copies of.
+func WithSource(srcDir string) Option {
+	return func(cd *CachedDealer) { cd.srcDir = srcDir }
 }
 
-// Get provides a working directory where all the files are full copies
-// to the original files in the source directory.
+// NewCachedDealer instantiates a new Dealer that keeps a cache of the
+// instantiated folders, created in workDir. Every time a directory is
+// requested with the same identifier, the same folder reference is returned.
+func NewCachedDealer(workDir string, opts ...Option) *CachedDealer {
+	cd := &CachedDealer{
+		mutex:   &sync.RWMutex{},
+		cache:   make(map[string]string),
+		copies:  make(map[string]string),
+		workDir: workDir,
+	}
+	for _, opt := range opts {
+		opt(cd)
+	}
+
+	return cd
+}
+
+// Get provides the empty directory of the worker idf.
 func (cd *CachedDealer) Get(idf string) (string, error) {
 	dstDir, ok := cd.fromCache(idf)
 	if ok {
@@ -75,10 +86,6 @@ func (cd *CachedDealer) Get(idf string) (string, error) {
 	}
 
 	dstDir, err := os.MkdirTemp(cd.workDir, "wd-*")
-	if err != nil {
-		return "", err
-	}
-	err = filepath.Walk(cd.srcDir, cd.copyTo(dstDir))
 	if err != nil {
 		return "", err
 	}
@@ -95,90 +102,28 @@ func (cd *CachedDealer) WorkDir() string {
 
 // Clean frees all the cached folders and removes all of them from disk.
 func (cd *CachedDealer) Clean() {
-	for _, v := range cd.cache {
-		err := os.RemoveAll(v)
-		if err != nil {
-			log.Errorf("impossible to remove temporary folder %s: %s\n", v, err)
+	for _, folders := range []map[string]string{cd.cache, cd.copies} {
+		for _, v := range folders {
+			err := os.RemoveAll(v)
+			if err != nil {
+				log.Errorf("impossible to remove temporary folder %s: %s\n", v, err)
+			}
 		}
 	}
 	cd.cache = make(map[string]string)
+	cd.copies = make(map[string]string)
 }
 
 func (cd *CachedDealer) fromCache(idf string) (string, bool) {
 	cd.mutex.RLock()
 	defer cd.mutex.RUnlock()
 	dstDir, ok := cd.cache[idf]
-	if ok {
-		return dstDir, true
-	}
 
-	return "", false
+	return dstDir, ok
 }
 
 func (cd *CachedDealer) setCache(idf, folder string) {
 	cd.mutex.Lock()
 	defer cd.mutex.Unlock()
 	cd.cache[idf] = folder
-}
-
-func (cd *CachedDealer) copyTo(dstDir string) func(srcPath string, info fs.FileInfo, err error) error {
-	return func(srcPath string, info fs.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		relPath, err := filepath.Rel(cd.srcDir, srcPath)
-		if err != nil {
-			return err
-		}
-		if relPath == "." {
-			return nil
-		}
-		dstPath := filepath.Join(dstDir, relPath)
-
-		return copyPath(srcPath, dstPath, info)
-	}
-}
-
-func copyPath(srcPath, dstPath string, info fs.FileInfo) error {
-	switch mode := info.Mode(); {
-	case mode.IsDir():
-		if err := os.Mkdir(dstPath, mode); err != nil && !os.IsExist(err) {
-			return err
-		}
-	case mode.IsRegular():
-		if err := doCopy(srcPath, dstPath, mode); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// doCopy copies one file and closes both ends before it returns. An open
-// handle is more than a leaked descriptor on Windows: it locks the file, so a
-// work directory whose copies were left open cannot be removed until gremlins
-// exits.
-func doCopy(srcPath, dstPath string, fileMode fs.FileMode) (err error) {
-	//nolint:gosec // srcPath is internally controlled, not user input
-	s, err := os.Open(srcPath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.Close() }()
-	//nolint:gosec // dstPath is internally controlled, not user input
-	d, err := os.OpenFile(dstPath, os.O_CREATE|os.O_RDWR, fileMode)
-	if err != nil {
-		return err
-	}
-	// A write the OS only reports on close is a failed copy, not a silent
-	// short file.
-	defer func() {
-		if cerr := d.Close(); err == nil {
-			err = cerr
-		}
-	}()
-
-	_, err = io.Copy(d, s)
-
-	return err
 }

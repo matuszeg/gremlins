@@ -101,7 +101,7 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 		return
 	}
 	workerName := fmt.Sprintf("%s-%d", w.Name, w.ID)
-	rootDir, err := m.wdDealer.Get(workerName)
+	rootDir, err := m.wdDealer.Copy(workerName)
 	if err != nil {
 		log.Errorf("failed to get working directory for worker %s: %v", workerName, err)
 		panic(fmt.Sprintf("failed to get working directory for worker %s: %v", workerName, err))

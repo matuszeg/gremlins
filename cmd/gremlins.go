@@ -39,9 +39,8 @@ func Execute(ctx context.Context, version string) error {
 	return execute(ctx, version, os.Args[1:])
 }
 
-// execute is Execute with the command line given, not read from os.Args: a
-// test binary's os.Args carry its own -test.* flags (and, run by gremlins,
-// whatever else it is started with), which are no command line of gremlins.
+// execute is Execute over the command line it is given: a test binary's own
+// os.Args carry -test.* flags, which are no command line of gremlins.
 func execute(ctx context.Context, version string, args []string) error {
 	rootCmd, err := newRootCmd(ctx, version)
 	if err != nil {
@@ -55,8 +54,8 @@ type gremlinsCmd struct {
 	cmd *cobra.Command
 }
 
-// execute runs the command over args. cobra reads os.Args when it is given
-// nil, so args must not be nil: pass []string{} for an empty command line.
+// execute runs the command over args. cobra reads os.Args when args is nil,
+// so pass []string{} for an empty command line.
 func (gc gremlinsCmd) execute(args []string) error {
 	var cfgFile string
 	cobra.OnInitialize(func() {
@@ -67,6 +66,7 @@ func (gc gremlinsCmd) execute(args []string) error {
 		}
 	})
 	gc.cmd.PersistentFlags().StringVar(&cfgFile, paramConfigFile, "", "override config file")
+	gc.cmd.SetArgs(args)
 
 	gc.cmd.SetArgs(args)
 

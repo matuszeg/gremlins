@@ -44,10 +44,10 @@ func TestCopyClosesFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dealer := NewCachedDealer(work, source)
+	dealer := NewCachedDealer(work, WithSource(source))
 	defer dealer.Clean()
 	for i := 0; i < 8; i++ {
-		if _, err := dealer.Get(fmt.Sprintf("worker%d", i)); err != nil {
+		if _, err := dealer.Copy(fmt.Sprintf("worker%d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
