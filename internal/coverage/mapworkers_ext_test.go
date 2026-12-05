@@ -295,3 +295,19 @@ func TestOnlyConcurrentMappingRunsVerbose(t *testing.T) {
 		t.Errorf("two workers: want every run with -test.v, got %d", n)
 	}
 }
+
+// A test that passes without writing a profile (a TestMain that never calls
+// m.Run) leaves its package unmapped. Reading it as a test that executes
+// nothing would drop it from every line it really runs.
+func TestATestThatWritesNoProfileLeavesThePackageUnmapped(t *testing.T) {
+	for _, workers := range []int{1, 2} {
+		tm := buildMapEnv(t, "TestTestMapHelperProcess", "",
+			[]string{noProfileEnv + "=TestRangeAscending"}, coverage.WithMapWorkers(workers))
+		if tm.Mapped("example.com") {
+			t.Errorf("map-workers %d: want the package unmapped", workers)
+		}
+		if !tm.Mapped("example.com/vm") {
+			t.Errorf("map-workers %d: want the other package still mapped", workers)
+		}
+	}
+}
