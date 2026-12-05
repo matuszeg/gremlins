@@ -745,27 +745,28 @@ const testTimeout = 10 * time.Minute
 // doing; the testing package reports one only under -test.v, so one worker runs
 // exactly the command it always did.
 func (c *Coverage) profileForTest(pkg *testPackage, name string, sources map[string]*depSource) (testCoverage, bool, error) {
-	// Each test writes its own profile, never a shared name: tests can run
-	// beside each other (--map-workers), and one reading another's profile
-	// would map the wrong lines without a word (#1561). It lives in Gremlins'
-	// working directory and goes when the test has been read.
+	// Each test writes its own profile in a fresh directory of its own: tests
+	// can run beside each other (--map-workers), and one reading another's
+	// profile would map the wrong lines without a word (#1561). The file is
+	// not created in advance, so a test that writes none fails to map rather
+	// than mapping to nothing. It lives in Gremlins' working directory and goes
+	// when the test has been read.
 	//
 	// The binary runs in the package directory, as `go test` runs it, so a test
 	// reading testdata still finds it. That makes the profile path have to be
 	// absolute.
-	dir, err := filepath.Abs(c.workDir)
+	work, err := filepath.Abs(c.workDir)
 	if err != nil {
 		return testCoverage{}, false, err
 	}
-	tmp, err := os.CreateTemp(dir, "testmap-*.cov")
+	dir, err := os.MkdirTemp(work, "testmap-")
 	if err != nil {
 		return testCoverage{}, false, err
 	}
-	file := tmp.Name()
-	_ = tmp.Close()
 	defer func() {
-		_ = os.Remove(file)
+		_ = os.RemoveAll(dir)
 	}()
+	file := filepath.Join(dir, "profile.cov")
 
 	args := []string{
 		"-test.run", "^" + regexp.QuoteMeta(name) + "$",

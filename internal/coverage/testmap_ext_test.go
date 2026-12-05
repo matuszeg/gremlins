@@ -96,6 +96,7 @@ const (
 	concurrencyDirEnv = "GREMLINS_TEST_CONCURRENCY_DIR"
 	failOnceEnv       = "GREMLINS_TEST_FAIL_ONCE"
 	skipOnceEnv       = "GREMLINS_TEST_SKIP_ONCE"
+	noProfileEnv      = "GREMLINS_TEST_NO_PROFILE"
 	extraTestEnv      = "GREMLINS_TEST_EXTRA_TEST"
 )
 
@@ -672,6 +673,11 @@ func respondAsGo(t *testing.T, failingTest, uncompilablePkg string) {
 			writeOrDie(flagValue(os.Args, "-test.coverprofile"), "mode: set\n")
 			os.Exit(0) // skipcq: RVV-A0003
 		}
+	}
+	if run != "" && run == os.Getenv(noProfileEnv) {
+		// Passes without writing a profile, as a TestMain that never calls
+		// m.Run does.
+		os.Exit(0) // skipcq: RVV-A0003
 	}
 	if run == failingTest {
 		fmt.Fprintln(os.Stderr, "--- FAIL: "+run)
