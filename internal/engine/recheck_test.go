@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -141,13 +142,22 @@ func TestRecheckKillsSchemata(t *testing.T) {
 	for _, tc := range []struct {
 		wantMul mutator.Status
 		recheck bool
+		stop    bool
 	}{
 		{recheck: false, wantMul: mutator.Killed},
 		{recheck: true, wantMul: mutator.Errored},
+		// Stopped at TestFlaky's failure, the mutant is judged by TestFlaky
+		// alone, which passes, then by the whole selection, which passes too:
+		// the failure repeated nowhere.
+		{stop: true, wantMul: mutator.Errored},
+		{recheck: true, stop: true, wantMul: mutator.Errored},
 	} {
-		t.Run(fmt.Sprintf("recheck=%t", tc.recheck), func(t *testing.T) {
+		t.Run(fmt.Sprintf("recheck=%t,stop=%t", tc.recheck, tc.stop), func(t *testing.T) {
 			t.Setenv("FLAKY_MARKER", filepath.Join(t.TempDir(), "failed-once"))
-			extra := map[string]any{configuration.UnleashRecheckKillsKey: tc.recheck}
+			extra := map[string]any{
+				configuration.UnleashRecheckKillsKey:       tc.recheck,
+				configuration.UnleashStopAtFirstFailureKey: tc.stop,
+			}
 			maps.Copy(extra, selection)
 			got, _, _ := runParityWith(t, mod, prof, true, extra, opts...)
 			want := map[string]mutator.Status{add: mutator.Killed, mul: tc.wantMul}
@@ -155,5 +165,45 @@ func TestRecheckKillsSchemata(t *testing.T) {
 				t.Errorf("statuses = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// TestStopAtFirstFailure runs --schemata over testdata/stopfirst, where
+// TestQuick kills Add's mutant at once and TestSlow, run in parallel beside
+// it, takes three seconds and then marks that it ran to its end. Without
+// --stop-at-first-failure -test.failfast lets TestSlow finish; with it the
+// run ends at TestQuick's failure, and TestQuick alone confirms the kill.
+func TestStopAtFirstFailure(t *testing.T) {
+	modRoot, err := filepath.Abs("testdata/stopfirst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod := gomodule.GoModule{Name: "stopfirst", Root: modRoot, CallingDir: "."}
+	selection := map[string]any{configuration.UnleashTestSelectionKey: true}
+	prof, opts := paritySelection(t, mod, selection)
+	add := "stop/stop.go:6:35 ARITHMETIC_BASE"
+	// Room for both tests to run at once.
+	t.Setenv("GOMAXPROCS", "4")
+	for _, stop := range []bool{false, true} {
+		for _, recheck := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stop=%t,recheck=%t", stop, recheck), func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "slow-finished")
+				t.Setenv("STOP_MARKER", marker)
+				extra := map[string]any{
+					configuration.UnleashStopAtFirstFailureKey: stop,
+					configuration.UnleashRecheckKillsKey:       recheck,
+					configuration.UnleashTimeoutMaxKey:         "30s",
+				}
+				maps.Copy(extra, selection)
+				got, _, _ := runParityWith(t, mod, prof, true, extra, opts...)
+				if want := map[string]mutator.Status{add: mutator.Killed}; !maps.Equal(got, want) {
+					t.Errorf("statuses = %v, want %v", got, want)
+				}
+				_, statErr := os.Stat(marker)
+				if finished := statErr == nil; finished == stop {
+					t.Errorf("TestSlow ran to its end: %t, want %t", finished, !stop)
+				}
+			})
+		}
 	}
 }

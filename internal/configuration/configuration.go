@@ -68,6 +68,9 @@ const (
 	// UnleashRecheckKillsKey re-runs a KILLED mutant's tests once before the
 	// kill is booked.
 	UnleashRecheckKillsKey = "unleash.recheck-kills"
+	// UnleashStopAtFirstFailureKey ends a schema binary's run at its first
+	// failing test and confirms the kill with that test alone.
+	UnleashStopAtFirstFailureKey = "unleash.stop-at-first-failure"
 )
 
 const (

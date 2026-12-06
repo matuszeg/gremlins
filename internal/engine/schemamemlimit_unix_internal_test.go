@@ -72,7 +72,7 @@ func TestSchemaRunsKeepToTheTestMemoryLimit(t *testing.T) {
 			testMemoryLimit:   dealer.testMemoryLimit,
 			wdDealer:          dealer.wdDealer,
 		}, id: 1}
-		res, cancelled := s.runOne(filepath.Join(t.TempDir(), "reach"), nil, binaryRun{pkg: "memlimit/hog", bin: bin, dir: dir})
+		res, cancelled := s.runOne(filepath.Join(t.TempDir(), "reach"), nil, binaryRun{pkg: "memlimit/hog", bin: bin, dir: dir}, false)
 		if cancelled || !res.noVerdict || !strings.Contains(res.explanation, "ended by --test-memory-limit") {
 			t.Errorf("runOne = %+v, cancelled %v; want no verdict, explained by --test-memory-limit", res, cancelled)
 		}
