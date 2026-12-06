@@ -542,6 +542,18 @@ func TestGuardWorkers(t *testing.T) {
 			wantWorkers: 1,
 			wantLog:     "the tests wrote into the module (pkg)",
 		},
+		// The go command adds verified checksums to them under a file lock.
+		"checksum files the go command updated keep the workers": {
+			changed:     []string{"go.work.sum", filepath.Join("sub", "go.sum")},
+			workers:     4,
+			wantWorkers: 4,
+		},
+		"checksum files are left out of the list": {
+			changed:     []string{"go.work.sum", filepath.Join("pkg", "golden.txt")},
+			workers:     4,
+			wantWorkers: 1,
+			wantLog:     "the tests wrote into the module (" + filepath.Join("pkg", "golden.txt") + ")",
+		},
 		"one worker needs no warning": {
 			changed:     []string{"pkg"},
 			workers:     1,

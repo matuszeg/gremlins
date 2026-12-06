@@ -58,6 +58,7 @@ func knownKeys() []string {
 		UnleashCompileAllowanceKey,
 		UnleashMapWorkersKey,
 		UnleashRecheckKillsKey,
+		UnleashStopAtFirstFailureKey,
 		UnleashOnShutdownStatusKey,
 		UnleashSchemataBuildTimeoutKey,
 		UnleashSchemataKey,

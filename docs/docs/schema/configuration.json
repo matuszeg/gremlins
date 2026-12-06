@@ -227,6 +227,12 @@
           "type": "boolean",
           "default": false
         },
+        "stop-at-first-failure": {
+          "title": "Stop at first failure",
+          "description": "With schemata, end a mutant's test binary at its first failing test once the mutant was reached, and judge the mutant by that test run again alone",
+          "type": "boolean",
+          "default": false
+        },
         "schemata": {
           "title": "Schemata",
           "description": "Compile every mutant into one set of test binaries and switch between them at run time; false restores one build per mutant",

@@ -127,6 +127,9 @@ type MutantExecutorDealer struct {
 	// recheckKills runs a KILLED mutant's tests again before the kill is
 	// booked; see recheckKill.
 	recheckKills bool
+	// stopAtFirstFailure ends a schema binary's run at its first failing
+	// test; see schemaExecutor.judge.
+	stopAtFirstFailure bool
 	// overlays is shared by every copy of the dealer, so each worker's
 	// overlay file for a schema build is written once per run, not once per
 	// mutant.
@@ -272,6 +275,7 @@ func NewExecutorDealer(mod gomodule.GoModule, wdd workdir.Dealer, elapsed time.D
 
 	jd.testMemoryLimit = testMemoryLimit()
 	jd.recheckKills = configuration.Get[bool](configuration.UnleashRecheckKillsKey)
+	jd.stopAtFirstFailure = configuration.Get[bool](configuration.UnleashStopAtFirstFailureKey)
 
 	for _, opt := range opts {
 		jd = opt(jd)
@@ -387,21 +391,22 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 		runCtx = context.Background()
 	}
 	mj := mutantExecutor{
-		mutant:            mut,
-		outCh:             outCh,
-		wg:                wg,
-		wdDealer:          m.wdDealer,
-		module:            m.mod,
-		testSelection:     m.testSelection,
-		dryRun:            m.dryRun,
-		buildTags:         m.buildTags,
-		execContext:       m.execContext,
-		testCPU:           m.testCPU,
-		testExecutionTime: m.testExecutionTime,
-		compileAllowance:  m.compileAllowance,
-		testMemoryLimit:   m.testMemoryLimit,
-		recheckKills:      m.recheckKills,
-		runCtx:            runCtx,
+		mutant:             mut,
+		outCh:              outCh,
+		wg:                 wg,
+		wdDealer:           m.wdDealer,
+		module:             m.mod,
+		testSelection:      m.testSelection,
+		dryRun:             m.dryRun,
+		buildTags:          m.buildTags,
+		execContext:        m.execContext,
+		testCPU:            m.testCPU,
+		testExecutionTime:  m.testExecutionTime,
+		compileAllowance:   m.compileAllowance,
+		testMemoryLimit:    m.testMemoryLimit,
+		recheckKills:       m.recheckKills,
+		stopAtFirstFailure: m.stopAtFirstFailure,
+		runCtx:             runCtx,
 	}
 
 	return &mj
@@ -429,7 +434,9 @@ type mutantExecutor struct {
 	testMemoryLimit   uint64
 	dryRun            bool
 	recheckKills      bool
-	testCPU           int
+	// stopAtFirstFailure is the dealer's; only the schema executor uses it.
+	stopAtFirstFailure bool
+	testCPU            int
 }
 
 // Start is the implementation of the workerpool.Executor definition and is the

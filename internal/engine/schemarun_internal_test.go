@@ -574,7 +574,7 @@ func TestSchemaMutantRunIsInTheDirectoryAsNamed(t *testing.T) {
 		testExecutionTime: 3 * time.Second,
 	}}
 
-	s.runOne(filepath.Join(t.TempDir(), "reach"), nil, binaryRun{pkg: "m", bin: bin, dir: dir})
+	s.runOne(filepath.Join(t.TempDir(), "reach"), nil, binaryRun{pkg: "m", bin: bin, dir: dir}, false)
 
 	raw, err := os.ReadFile(out) //nolint:gosec // G304: test code reading its script's output
 	if err != nil {

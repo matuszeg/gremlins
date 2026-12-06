@@ -570,6 +570,28 @@ GREMLINS_UNLEASH_SCHEMATA=false gremlins unleash
 As for every option, the flag takes precedence over the environment variable, and the environment variable over
 the configuration file.
 
+### Stop at first failure
+
+:material-flag: `--stop-at-first-failure` · :material-sign-direction: Default: `false`
+
+With [schemata](#schemata), ends a mutant's test binary at its first failing
+test once the mutant was reached. `-test.failfast` starts no new test after a
+failure, but every parallel test already started still runs to its end, so a
+suite of slow parallel tests costs its whole run time per killed mutant. With
+this flag the binary reports each test as it ends (`-test.v=test2json`), and
+the run ends at the first failure.
+
+That failure only picks the test to look at: the mutant is judged by that
+test run again alone, to its end, by its exit status. A kill it repeats is
+KILLED, and also stands for [`--recheck-kills`](#recheck-kills)' second run.
+A failure that does not repeat alone is judged as without the flag, by the
+whole selection run to its end; if that does not fail either, the mutant is
+ERRORED and the log names the test.
+
+```shell
+gremlins unleash --stop-at-first-failure --recheck-kills --fail-on=errored
+```
+
 ### Tags
 
 :material-flag: `--tags`/`-t` · :material-sign-direction: Default: empty

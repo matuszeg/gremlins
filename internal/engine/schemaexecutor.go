@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gremlins/gremlins/internal/engine/workdir"
@@ -147,14 +148,72 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 
 	defer m.wg.Done()
 	s.counts.judged.Add(1)
-	status := s.runAll(reach, sel.tests, runs)
-	if m.recheckKills {
-		status = recheckKill(m.runCtx, m.mutant.Position(), status, func() mutator.Status {
-			return s.runAll(reach, sel.tests, runs)
-		})
-	}
-	m.mutant.SetStatus(status)
+	m.mutant.SetStatus(s.judge(reach, sel.tests, runs))
 	m.outCh <- m.mutant
+}
+
+// judge is the mutant's verdict over its package runs.
+//
+// With --stop-at-first-failure, the first run ends at the first test that
+// fails once the mutant was reached, rather than letting every parallel test
+// already started run to its end, which -test.failfast does not stop. That
+// failure is only a lead: the verdict is the exit status of the failing test
+// run again alone, to its end. A kill it repeats is KILLED, and stands for
+// --recheck-kills' second run too, since the failure has then been seen twice.
+// A failure that does not repeat alone is judged as without the flag: the
+// whole selection, run to its end, with --recheck-kills as configured; and if
+// that run does not fail either, the first failure repeated nowhere, so the
+// mutant is ERRORED, as --recheck-kills books one.
+func (s *schemaExecutor) judge(reach string, tests []string, runs []binaryRun) mutator.Status {
+	m := s.legacy
+	full := func() mutator.Status {
+		status, _ := s.runAll(reach, tests, runs, false)
+		if m.recheckKills {
+			status = recheckKill(m.runCtx, m.mutant.Position(), status, func() mutator.Status {
+				again, _ := s.runAll(reach, tests, runs, false)
+
+				return again
+			})
+		}
+
+		return status
+	}
+	if !m.stopAtFirstFailure {
+		return full()
+	}
+
+	status, lead := s.runAll(reach, tests, runs, true)
+	if lead == nil {
+		if m.recheckKills {
+			status = recheckKill(m.runCtx, m.mutant.Position(), status, func() mutator.Status {
+				again, _ := s.runAll(reach, tests, runs, false)
+
+				return again
+			})
+		}
+
+		return status
+	}
+	alone, cancelled := s.runOne(reach, []string{lead.test}, lead.run, false)
+	if cancelled || alone.status == mutator.Killed {
+		return alone.status
+	}
+	status = full()
+	if m.runCtx.Err() == nil && status != mutator.Killed && status != mutator.TimedOut && status != mutator.RunTimedOut {
+		log.Errorf("mutant at %s: %s failed in a run stopped at its first failure, then %s alone and %s in the whole selection: the failure did not repeat, so a test failed at random\n",
+			m.mutant.Position(), lead.test, alone.status, status)
+
+		return mutator.Errored
+	}
+
+	return status
+}
+
+// stopLead is where a run stopped at its first failure failed: the
+// top-level test that failed, and the package run it failed in.
+type stopLead struct {
+	test string
+	run  binaryRun
 }
 
 // fallBack hands the mutant whole to the legacy executor, counting it for the
@@ -197,21 +256,25 @@ func (s *schemaExecutor) plan(rootDir string, sel testRun) ([]binaryRun, error) 
 
 // runAll runs every package in order, as legacy's one go test over the
 // selected packages does, and combines their verdicts with combineRuns. Only a
-// cancelled run ends it early. reach is the file the mutant's site creates
-// when it runs.
+// cancelled run ends it early, or, with stop, a package run stopped at its
+// first failure, which it returns as the lead to confirm. reach is the file
+// the mutant's site creates when it runs.
 //
 // A mutant booked ERRORED is a broken baseline, an environment fault or a
 // flake, and the one-line verdict cannot tell them apart: each ERRORED run
 // that went into the verdict logs its account of itself.
-func (s *schemaExecutor) runAll(reach string, tests []string, runs []binaryRun) mutator.Status {
+func (s *schemaExecutor) runAll(reach string, tests []string, runs []binaryRun, stop bool) (mutator.Status, *stopLead) {
 	results := make([]runResult, 0, len(runs))
 	for _, r := range runs {
 		if s.legacy.runCtx.Err() != nil {
-			return shutdownStatus()
+			return shutdownStatus(), nil
 		}
-		res, cancelled := s.runOne(reach, tests, r)
+		res, cancelled := s.runOne(reach, tests, r, stop)
 		if cancelled {
-			return res.status
+			return res.status, nil
+		}
+		if res.stoppedAt != "" {
+			return mutator.Killed, &stopLead{test: res.stoppedAt, run: r}
 		}
 		results = append(results, res)
 	}
@@ -225,7 +288,7 @@ func (s *schemaExecutor) runAll(reach string, tests []string, runs []binaryRun) 
 		}
 	}
 
-	return status
+	return status, nil
 }
 
 // runResult is one package run's verdict. noVerdict marks an ERRORED run
@@ -233,9 +296,13 @@ func (s *schemaExecutor) runAll(reach string, tests []string, runs []binaryRun) 
 // or the stale reach file could not be cleared -- as opposed to one whose
 // tests failed without reaching the mutant's site. explanation is set only
 // on an ERRORED run: runOutput.explain's account of it.
+//
+// stoppedAt is set only on a run stop ended at its first failure: the
+// top-level test that failed. Such a run has no verdict of its own.
 type runResult struct {
 	status      mutator.Status
 	explanation string
+	stoppedAt   string
 	noVerdict   bool
 }
 
@@ -287,7 +354,13 @@ func (r runResult) rank() int {
 // run. It also reports whether the run was cancelled, which ends the mutant
 // whatever the status says. The reach file is removed both before the run and
 // after it.
-func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun) (runResult, bool) {
+//
+// With stop, the binary reports each test as it ends (-test.v=test2json), and
+// the run is ended at the first test reported failed while the reach file
+// exists. test2json's framing byte starts that report, and the testing
+// package escapes the byte in a test's own log output, so a test cannot fake
+// it by logging.
+func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun, stop bool) (runResult, bool) {
 	m := s.legacy
 	pos := m.mutant.Position()
 	// A reach file left by an earlier package's run, or an earlier run of
@@ -300,7 +373,29 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun) (runR
 
 	ctx, cancel := context.WithTimeout(m.runCtx, m.testExecutionTime+schemaBackstopGrace)
 	defer cancel()
-	cmd := m.execContext(ctx, r.bin, s.binaryArgs(tests)...)
+	// runCtx is the one the binary runs under: ending it ends the binary.
+	// ctx alone tells a deadline or a cancelled run from a stop.
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	args := s.binaryArgs(tests)
+	out := newRunOutput()
+	// Set from os/exec's copying goroutine, which can outlive Wait by
+	// WaitDelay when a child of the binary holds the output open.
+	var stopped atomic.Pointer[string]
+	if stop {
+		args = append(args, "-test.v=test2json")
+		out.onFail = func(test string) {
+			if stopped.Load() != nil {
+				return
+			}
+			if _, err := os.Stat(reach); err != nil {
+				return
+			}
+			stopped.Store(&test)
+			stopRun()
+		}
+	}
+	cmd := m.execContext(runCtx, r.bin, args...)
 	cmd.Dir = r.dir
 	cmd.Env = append(os.Environ(),
 		"GREMLINS_MUTANT="+strconv.Itoa(s.id),
@@ -310,13 +405,12 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun) (runR
 		// As the null run's: see nullRun.
 		"PWD="+r.dir,
 	)
-	out := newRunOutput()
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.WaitDelay = outputDrainGrace
 	procgroup.Setup(cmd)
 
-	used, err := run(ctx, cmd, m.testMemoryLimit)
+	used, err := run(runCtx, cmd, m.testMemoryLimit)
 
 	exitCode := -1 // never started: classifyDirect's contract
 	if cmd.ProcessState != nil {
@@ -333,6 +427,9 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun) (runR
 	if used > 0 {
 		return runResult{status: mutator.Errored, noVerdict: true, explanation: fmt.Sprintf(
 			"%s ended by --test-memory-limit: it used %d MiB of %d MiB\n", r.pkg, used>>20, m.testMemoryLimit>>20)}, cancelled
+	}
+	if test := stopped.Load(); test != nil && ctx.Err() == nil {
+		return runResult{stoppedAt: *test}, false
 	}
 	status := classifyDirect(err, exitCode, out.sawTestTimeout(), reached, deadlineHit, cancelled, pos)
 	res := runResult{status: status, noVerdict: exitCode < 0}
@@ -360,6 +457,9 @@ const (
 // its own.
 type runOutput struct {
 	*outputScanner
+	// onFail, when set, is called with the top-level test of each framed
+	// "--- FAIL" report a -test.v=test2json run prints.
+	onFail   func(test string)
 	head     headWriter
 	line     []byte // the first maxFailureLineSize bytes of the current line
 	failures []string
@@ -397,7 +497,13 @@ func (o *runOutput) Write(p []byte) (int, error) {
 // endLine keeps the current line if it names a failing test or a panic, and
 // starts the next.
 func (o *runOutput) endLine() {
-	l := strings.TrimSpace(string(o.line))
+	raw := string(o.line)
+	if o.onFail != nil {
+		if test, ok := framedFailure(raw); ok {
+			o.onFail(test)
+		}
+	}
+	l := strings.TrimSpace(strings.TrimPrefix(raw, framing))
 	o.line = o.line[:0]
 	switch {
 	case !isFailureLine(l):
@@ -406,6 +512,27 @@ func (o *runOutput) endLine() {
 	default:
 		o.failures = append(o.failures, l)
 	}
+}
+
+// framing is the byte -test.v=test2json starts each of the testing
+// package's own report lines with.
+const framing = "\x16"
+
+// framedFailure reads a -test.v=test2json line reporting a failed test,
+// "\x16--- FAIL: Name (0.00s)", and returns its top-level test: a failed
+// subtest fails its parent, which is what -test.run can name.
+func framedFailure(line string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, framing+"--- FAIL: ")
+	if !ok {
+		return "", false
+	}
+	name, _, ok := strings.Cut(rest, " (")
+	if !ok || name == "" {
+		return "", false
+	}
+	top, _, _ := strings.Cut(name, "/")
+
+	return top, true
 }
 
 // explain is the account of an ERRORED run of pkg's test binary, which
