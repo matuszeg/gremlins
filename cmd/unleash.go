@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +81,7 @@ const (
 	paramFailOn               = "fail-on"
 	paramMapWorkers           = "map-workers"
 	paramRecheckKills         = "recheck-kills"
+	paramStopAtFirstFailure   = "stop-at-first-failure"
 
 	// Thresholds.
 	paramThresholdEfficacy  = "threshold-efficacy"
@@ -198,7 +200,16 @@ func cleanUp(wd string) {
 // guardWorkers runs one mutant at a time when the unmutated runs of the tests
 // changed the module: every worker tests its mutant in the module itself, so
 // two of them running such tests at once could collide.
+//
+// A go.sum or go.work.sum that changed is left out: the go command itself
+// adds the checksums a build verified, under a file lock, so concurrent go
+// commands share those files safely and no test wrote them.
 func guardWorkers(changed []string) {
+	changed = slices.DeleteFunc(slices.Clone(changed), func(p string) bool {
+		base := filepath.Base(p)
+
+		return base == "go.sum" || base == "go.work.sum"
+	})
 	if len(changed) == 0 || configuration.Get[int](configuration.UnleashWorkersKey) == 1 {
 		return
 	}
@@ -399,6 +410,7 @@ func setFlagsOnCmd(cmd *cobra.Command) error {
 		{Name: paramSchemataBuildTimeout, CfgKey: configuration.UnleashSchemataBuildTimeoutKey, DefaultV: "", Usage: "bound on the one schemata build of a whole run, as a Go duration (e.g. '30m'), separate from --compile-allowance, which bounds one mutant's compile; a build cut off by it or by a signal is retried once at half the parallelism before its mutants take the per-mutant path. Empty derives it: the compile allowance times the number of test packages built, at least 10m"},
 		{Name: paramMapWorkers, CfgKey: configuration.UnleashMapWorkersKey, DefaultV: 1, Usage: "how many of a test binary's tests a cold test map (--test-selection) runs at once; 1 runs them one at a time. Above 1, a test that fails or skips beside others is re-run alone, and what it does alone is what is recorded (so a test that fails at random also gets that second run, and one that always skips always runs twice). Each test still runs in its own process, so this multiplies the memory and database connections the tests use"},
 		{Name: paramRecheckKills, CfgKey: configuration.UnleashRecheckKillsKey, DefaultV: false, Usage: "run a KILLED mutant's tests a second time before booking the kill; a mutant the second run does not kill is ERRORED, so a test that fails at random cannot pass for a kill. Costs one more test run per killed mutant"},
+		{Name: paramStopAtFirstFailure, CfgKey: configuration.UnleashStopAtFirstFailureKey, DefaultV: false, Usage: "with schemata, end a mutant's test binary at its first failing test once the mutant was reached, instead of letting the parallel tests already started finish, and judge the mutant by that test run again alone: a kill it repeats is KILLED (it also serves as --recheck-kills' second run). A failure that does not repeat alone is judged by the whole selection run to the end, and is ERRORED if that run does not fail either"},
 		{Name: paramOnShutdownStatus, CfgKey: configuration.UnleashOnShutdownStatusKey, DefaultV: "not-run", Usage: "status to record for in-flight mutants when the run is cancelled (e.g. SIGTERM from a CI runner); one of 'not-run', 'timed-out', 'lived'"},
 	}
 
