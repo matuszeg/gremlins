@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gremlins/gremlins/internal/engine/workdir"
@@ -378,17 +379,19 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun, stop 
 	defer stopRun()
 	args := s.binaryArgs(tests)
 	out := newRunOutput()
-	var stoppedAt string
+	// Set from os/exec's copying goroutine, which can outlive Wait by
+	// WaitDelay when a child of the binary holds the output open.
+	var stopped atomic.Pointer[string]
 	if stop {
 		args = append(args, "-test.v=test2json")
 		out.onFail = func(test string) {
-			if stoppedAt != "" {
+			if stopped.Load() != nil {
 				return
 			}
 			if _, err := os.Stat(reach); err != nil {
 				return
 			}
-			stoppedAt = test
+			stopped.Store(&test)
 			stopRun()
 		}
 	}
@@ -425,9 +428,8 @@ func (s *schemaExecutor) runOne(reach string, tests []string, r binaryRun, stop 
 		return runResult{status: mutator.Errored, noVerdict: true, explanation: fmt.Sprintf(
 			"%s ended by --test-memory-limit: it used %d MiB of %d MiB\n", r.pkg, used>>20, m.testMemoryLimit>>20)}, cancelled
 	}
-	if stoppedAt != "" && ctx.Err() == nil {
-		// os/exec has written all output by now, so stoppedAt is settled.
-		return runResult{stoppedAt: stoppedAt}, false
+	if test := stopped.Load(); test != nil && ctx.Err() == nil {
+		return runResult{stoppedAt: *test}, false
 	}
 	status := classifyDirect(err, exitCode, out.sawTestTimeout(), reached, deadlineHit, cancelled, pos)
 	res := runResult{status: status, noVerdict: exitCode < 0}
