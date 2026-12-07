@@ -176,18 +176,19 @@ func TestErrorPos(t *testing.T) {
 		wantFile string
 		wantOff  int
 	}{
-		"first_line_first_column": {pos: "/p/a.go:1:1", wantFile: "/p/a.go", wantOff: 0},
-		"second_line":             {pos: "/p/a.go:2:3", wantFile: "/p/a.go", wantOff: 5},
-		"last_line_unterminated":  {pos: "/p/a.go:3:1", wantFile: "/p/a.go", wantOff: 8},
-		"no_column":               {pos: "/p/a.go:2", wantFile: "/p/a.go", wantOff: 3},
-		"colon_in_the_path":       {pos: "c:/p/b.go:2:1", wantFile: "c:/p/b.go", wantOff: 3},
-		"past_the_last_line":      {pos: "/p/a.go:4:1", wantOff: -1},
-		"line_zero":               {pos: "/p/a.go:0:1", wantOff: -1},
-		"column_zero":             {pos: "/p/a.go:1:0", wantOff: -1},
-		"not_a_number":            {pos: "/p/a.go:x:1", wantOff: -1},
-		"no_line":                 {pos: "/p/a.go", wantOff: -1},
-		"not_in_the_overlay":      {pos: "/p/c.go:1:1", wantOff: -1},
-		"empty":                   {pos: "", wantOff: -1},
+		"first_line_first_column":     {pos: "/p/a.go:1:1", wantFile: "/p/a.go", wantOff: 0},
+		"second_line":                 {pos: "/p/a.go:2:3", wantFile: "/p/a.go", wantOff: 5},
+		"last_line_unterminated":      {pos: "/p/a.go:3:1", wantFile: "/p/a.go", wantOff: 8},
+		"no_column":                   {pos: "/p/a.go:2", wantFile: "/p/a.go", wantOff: 3},
+		"colon_in_the_path":           {pos: "c:/p/b.go:2:1", wantFile: "c:/p/b.go", wantOff: 3},
+		"colon_in_the_path_no_column": {pos: "c:/p/b.go:2", wantFile: "c:/p/b.go", wantOff: 3},
+		"past_the_last_line":          {pos: "/p/a.go:4:1", wantOff: -1},
+		"line_zero":                   {pos: "/p/a.go:0:1", wantOff: -1},
+		"column_zero":                 {pos: "/p/a.go:1:0", wantOff: -1},
+		"not_a_number":                {pos: "/p/a.go:x:1", wantOff: -1},
+		"no_line":                     {pos: "/p/a.go", wantOff: -1},
+		"not_in_the_overlay":          {pos: "/p/c.go:1:1", wantOff: -1},
+		"empty":                       {pos: "", wantOff: -1},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -391,10 +391,10 @@ func typeCheck(ctx context.Context, dir string, overlay map[string][]byte, tags 
 // errorPos converts a "file:line:col" position to a byte offset in the
 // overlay content of file. It returns "" and -1 when it cannot.
 func errorPos(pos string, overlay map[string][]byte) (string, int) {
-	rest, colStr, ok1 := cutLast(pos, ":")
-	file, lineStr, ok2 := cutLast(rest, ":")
-	if !ok1 || !ok2 {
-		// "file:line" without a column.
+	rest, colStr, _ := cutLast(pos, ":")
+	file, lineStr, _ := cutLast(rest, ":")
+	if _, err := strconv.Atoi(lineStr); err != nil {
+		// "file:line" without a column; a Windows file has a colon of its own.
 		file, lineStr, colStr = rest, colStr, "1"
 	}
 	line, err1 := strconv.Atoi(lineStr)
