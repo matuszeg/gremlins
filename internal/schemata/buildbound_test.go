@@ -1,3 +1,5 @@
+//go:build !gremlins
+
 /*
  * Copyright 2026 The Gremlins Authors
  *
@@ -13,6 +15,9 @@
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
  */
+
+// These tests build and run Go programs. The gremlins self-check runs a
+// package's tests once per mutant, so .gremlins.yaml leaves them out.
 
 package schemata_test
 
