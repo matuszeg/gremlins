@@ -1,3 +1,5 @@
+//go:build !gremlins
+
 /*
  * Copyright 2026 The Gremlins Authors
  *
@@ -14,6 +16,9 @@
  *    limitations under the License.
  */
 
+// These tests build and run Go programs. The gremlins self-check runs a
+// package's tests once per mutant, so .gremlins.yaml leaves them out.
+
 package schemata_test
 
 import (
@@ -24,15 +29,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -43,207 +45,6 @@ import (
 	"github.com/go-gremlins/gremlins/internal/mutator"
 	"github.com/go-gremlins/gremlins/internal/schemata"
 )
-
-const prepareMod = "example.com/prepare"
-
-// prepareModule is the prepare fixture as the engine sees it, run from the
-// module root.
-func prepareModule(t *testing.T) gomodule.GoModule {
-	t.Helper()
-	root, err := filepath.Abs(filepath.Join("testdata", "prepare"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return gomodule.GoModule{Name: prepareMod, Root: root, CallingDir: "."}
-}
-
-// streamMutants discovers the mutants of every non-test file of mod the way
-// the engine's walk does -- file paths relative to the calling directory,
-// every type the token table maps -- in walk order, all RUNNABLE.
-func streamMutants(t *testing.T, mod gomodule.GoModule) []mutator.Mutator {
-	t.Helper()
-	var out []mutator.Mutator
-	dir := filepath.Join(mod.Root, mod.CallingDir)
-	err := fs.WalkDir(os.DirFS(dir), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || path.Ext(p) != ".go" || strings.HasSuffix(p, "_test.go") {
-			return err
-		}
-		src, err := os.ReadFile(filepath.Join(dir, p)) //nolint:gosec // G304: a fixture file
-		if err != nil {
-			return err
-		}
-		set := token.NewFileSet()
-		file, err := parser.ParseFile(set, p, src, parser.ParseComments)
-		if err != nil {
-			return err
-		}
-		pkg := mod.Name + "/" + path.Dir(p)
-		ast.Inspect(file, func(n ast.Node) bool {
-			node, ok := engine.NewTokenNode(n)
-			if !ok {
-				return true
-			}
-			types, ok := engine.MutantTypesFor(node)
-			if !ok {
-				return true
-			}
-			for _, mt := range types {
-				m := engine.NewTokenMutant(pkg, set, file, node)
-				m.SetType(mt)
-				m.SetStatus(mutator.Runnable)
-				out = append(out, m)
-			}
-
-			return true
-		})
-
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return out
-}
-
-// realNullRun runs bin in pkgDir the way a worker would, without
-// GREMLINS_MUTANT, and fails with its output.
-func realNullRun(bin, pkgDir string) error {
-	cmd := exec.Command(bin, "-test.count=1")
-	cmd.Dir = pkgDir
-	cmd.Env = slicesWithout(os.Environ(), "GREMLINS_MUTANT=")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w\n%s", err, out)
-	}
-
-	return nil
-}
-
-func slicesWithout(env []string, prefix string) []string {
-	var out []string
-	for _, e := range env {
-		if !strings.HasPrefix(e, prefix) {
-			out = append(out, e)
-		}
-	}
-
-	return out
-}
-
-// nullRuns records the null runs Prepare makes and fails them on demand.
-type nullRuns struct {
-	mu    sync.Mutex
-	calls map[string]int // by package directory
-	dirs  map[string]string
-	// builds is the build each binary's null run was handed.
-	builds map[string]*schemata.Build
-	fail   func(pkgDir string, call int) error
-}
-
-func (n *nullRuns) run(b *schemata.Build, bin, pkgDir string) error {
-	n.mu.Lock()
-	if n.calls == nil {
-		n.calls = map[string]int{}
-		n.dirs = map[string]string{}
-		n.builds = map[string]*schemata.Build{}
-	}
-	n.calls[pkgDir]++
-	call := n.calls[pkgDir]
-	n.dirs[bin] = pkgDir
-	n.builds[bin] = b
-	n.mu.Unlock()
-	if n.fail != nil {
-		if err := n.fail(pkgDir, call); err != nil {
-			return err
-		}
-	}
-
-	return realNullRun(bin, pkgDir)
-}
-
-func ownPackage(pkg string) []string { return []string{pkg} }
-
-// checkAccounting asserts every input mutant is in exactly one of placed and
-// netted, that placed ids are the 1-based stream positions, and that every
-// netted mutant has a reason.
-func checkAccounting(t *testing.T, in []mutator.Mutator, plan schemata.Plan) {
-	t.Helper()
-	index := map[mutator.Mutator]int{}
-	for i, m := range in {
-		index[m] = i + 1
-	}
-	seen := map[mutator.Mutator]bool{}
-	for _, p := range plan.Placed {
-		if seen[p.Mutator] {
-			t.Errorf("%s at %s accounted twice", p.Mutator.Type(), p.Mutator.Position())
-		}
-		seen[p.Mutator] = true
-		if p.ID != index[p.Mutator] {
-			t.Errorf("%s at %s: id %d, want its stream position %d", p.Mutator.Type(), p.Mutator.Position(), p.ID, index[p.Mutator])
-		}
-	}
-	for _, n := range plan.Netted {
-		if seen[n.Mutator] {
-			t.Errorf("%s at %s accounted twice", n.Mutator.Type(), n.Mutator.Position())
-		}
-		seen[n.Mutator] = true
-		if n.Reason == "" {
-			t.Errorf("%s at %s netted without a reason", n.Mutator.Type(), n.Mutator.Position())
-		}
-	}
-	if len(plan.Placed)+len(plan.Netted) != len(in) {
-		t.Errorf("placed %d + netted %d != %d runnable", len(plan.Placed), len(plan.Netted), len(in))
-	}
-	for _, m := range in {
-		if !seen[m] {
-			t.Errorf("%s at %s is neither placed nor netted", m.Type(), m.Position())
-		}
-	}
-}
-
-// planByPkg is a plan's mutant types, and netted reasons, by package.
-type planByPkg struct {
-	placed, netted, reasons map[string][]string
-}
-
-func byPkg(plan schemata.Plan) planByPkg {
-	g := planByPkg{placed: map[string][]string{}, netted: map[string][]string{}, reasons: map[string][]string{}}
-	for _, p := range plan.Placed {
-		g.placed[p.Mutator.Pkg()] = append(g.placed[p.Mutator.Pkg()], p.Mutator.Type().String())
-	}
-	for _, n := range plan.Netted {
-		g.netted[n.Mutator.Pkg()] = append(g.netted[n.Mutator.Pkg()], n.Mutator.Type().String())
-		g.reasons[n.Mutator.Pkg()] = append(g.reasons[n.Mutator.Pkg()], n.Reason)
-	}
-
-	return g
-}
-
-// nettedLine is the error line Prepare logs for netted mutant n with its
-// reason's short form: no verdict for a red package, named; the per-mutant
-// path for any other reason.
-func nettedLine(n schemata.NetEntry, short string) string {
-	if schemata.NoVerdict(n.Reason) {
-		return fmt.Sprintf("schemata: %s at %s reaches no verdict: the tests of %s it selects fail with no mutant: %s\n",
-			n.Mutator.Type(), n.Mutator.Position(), n.Red, strings.TrimPrefix(short, "null-mutant run failed: "))
-	}
-
-	return fmt.Sprintf("schemata: %s at %s goes through the per-mutant path: %s\n", n.Mutator.Type(), n.Mutator.Position(), short)
-}
-
-// checkBuiltInModule requires plan built in the module itself, through the
-// overlay, which writes nothing there: the module is as before shows it.
-func checkBuiltInModule(t *testing.T, mod gomodule.GoModule, before gomodule.Snapshot, plan schemata.Plan) {
-	t.Helper()
-	if changed := before.Changed(gomodule.TakeSnapshot(mod.Root)); len(changed) != 0 {
-		t.Errorf("Prepare changed the module: %v", changed)
-	}
-	if plan.Build.Dir != mod.Root {
-		t.Errorf("built in %s, want the module root %s", plan.Build.Dir, mod.Root)
-	}
-}
 
 // TestPrepare is not parallel: it captures the process-wide log.
 func TestPrepare(t *testing.T) {
@@ -343,42 +144,8 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
-// checkBesideRewrittenFails requires the binary of pkg, b's, to fail in a
 // directory holding b's rewritten source, where the helper file sits beside
 // it: the fixture's original-source check is then not vacuous.
-func checkBesideRewrittenFails(t *testing.T, mod gomodule.GoModule, plan schemata.Plan, pkg string) {
-	t.Helper()
-	dst := t.TempDir()
-	for _, dir := range []string{filepath.Join(mod.Root, "b"), filepath.Join(plan.Build.Src, "b")} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, e := range entries {
-			data, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // G304: a fixture or build file
-			if err == nil {
-				err = os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600) //nolint:gosec // G703: a test temp dir
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := realNullRun(plan.Build.Binaries[pkg], dst); err == nil {
-		t.Error("b's binary passes beside the rewritten source: the original-source check proves nothing")
-	}
-}
-
-// checkPlacedLogged requires the info log out to name each placed mutant's id.
-func checkPlacedLogged(t *testing.T, out string, plan schemata.Plan) {
-	t.Helper()
-	for _, p := range plan.Placed {
-		line := fmt.Sprintf("schemata: id %d = %s %s\n", p.ID, p.Mutator.Position(), p.Mutator.Type())
-		if !strings.Contains(out, line) {
-			t.Errorf("info log lacks %q", line)
-		}
-	}
-}
 
 func TestPrepareNets(t *testing.T) {
 	t.Parallel()
@@ -512,10 +279,11 @@ func TestPrepareStopsWhenCancelled(t *testing.T) {
 	}
 }
 
-// TestPrepareBuildSet checks that Prepare builds exactly the packages the
 // mutants select: an unselected package of a mutant is not built, a mutant
 // whose selection is empty is netted, and a selected package with no test
 // files is no failure -- its run passes without reach -- and no binary.
+
+// TestPrepareBuildSet checks that Prepare builds exactly the packages the
 func TestPrepareBuildSet(t *testing.T) {
 	t.Parallel()
 	mod := prepareModule(t)
@@ -581,13 +349,14 @@ func TestPrepareBuildSet(t *testing.T) {
 	}
 }
 
-// TestPrepareLogsShortReasons nets twopkgs' mutants with long reasons -- a
 // null run of bad failing with a first line past 200 bytes, a build failing
 // with many lines for ok -- and requires each mutant's log line to carry the
 // reason's first line, cut to 200 bytes, and the full reason to be logged
 // once per package.
 //
 // It is not parallel: it captures the process-wide log.
+
+// TestPrepareLogsShortReasons nets twopkgs' mutants with long reasons -- a
 func TestPrepareLogsShortReasons(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("testdata", "twopkgs"))
 	if err != nil {
@@ -659,9 +428,10 @@ func TestPrepareLogsShortReasons(t *testing.T) {
 	}
 }
 
-// TestPrepareStopsLoadingWhenCancelled cancels Prepare while it loads and
 // type-checks the fixture's packages and requires it to return the
 // context's error within two seconds: the loads must honour the context.
+
+// TestPrepareStopsLoadingWhenCancelled cancels Prepare while it loads and
 func TestPrepareStopsLoadingWhenCancelled(t *testing.T) {
 	t.Parallel()
 	mod := prepareModule(t)
@@ -677,39 +447,9 @@ func TestPrepareStopsLoadingWhenCancelled(t *testing.T) {
 	}
 }
 
-// movedMutant reports a different line, package or file than the mutant it
 // wraps.
-type movedMutant struct {
-	mutator.Mutator
-	line int
-	pkg  string
-	file string
-}
-
-func (m movedMutant) Position() token.Position {
-	p := m.Mutator.Position()
-	if m.line != 0 {
-		p.Line = m.line
-	}
-	if m.file != "" {
-		p.Filename = m.file
-	}
-
-	return p
-}
-
-func (m movedMutant) Pkg() string {
-	if m.pkg != "" {
-		return m.pkg
-	}
-
-	return m.Mutator.Pkg()
-}
 
 // TestPrepareLineDirective holds a mutant whose position a line directive
-// moves onto another operator of its own file to the per-mutant path: the
-// engine names mutants by adjusted positions, and placing one at the operator
-// the adjusted position names would switch the wrong operator.
 func TestPrepareLineDirective(t *testing.T) {
 	t.Parallel()
 	src := "package l\n\nfunc Add(a, b int) int { return a + b }\nfunc Mul(a, b int) int { return a * b }\nfunc Sub(a, b int) int { return a /*line l.go:3:35*/- b }\n"
@@ -778,11 +518,12 @@ func TestPrepareLineDirective(t *testing.T) {
 	}
 }
 
-// TestPrepareRelativeRoot runs Prepare over a module whose root is relative,
 // as gomodule.Init gives it for a relative target: go/packages reports
 // absolute directories, which must still find the mutants' packages.
 //
 // It is not parallel: it changes the working directory.
+
+// TestPrepareRelativeRoot runs Prepare over a module whose root is relative,
 func TestPrepareRelativeRoot(t *testing.T) {
 	t.Chdir(filepath.Join("testdata", "prepare"))
 	mod := gomodule.GoModule{Name: prepareMod, Root: ".", CallingDir: "."}
@@ -808,7 +549,6 @@ func TestPrepareRelativeRoot(t *testing.T) {
 	}
 }
 
-// TestARedNullRunNamesItsTestsAndOverridesOtherReasons fails a's null run every
 // time, as a test red with no mutant does. Every mutant of a is then netted for
 // that, including the two += mutants that would otherwise go to the
 // per-mutant path as unsupported sites, where the red test would "kill" them;
@@ -816,6 +556,8 @@ func TestPrepareRelativeRoot(t *testing.T) {
 // names the failing test.
 //
 // It is not parallel: it captures the process-wide log.
+
+// TestARedNullRunNamesItsTestsAndOverridesOtherReasons fails a's null run every
 func TestARedNullRunNamesItsTestsAndOverridesOtherReasons(t *testing.T) {
 	mod := prepareModule(t)
 	in := streamMutants(t, mod)
@@ -856,12 +598,13 @@ func TestARedNullRunNamesItsTestsAndOverridesOtherReasons(t *testing.T) {
 	}
 }
 
-// TestANullRunThatCouldNotStartIsNotARedTest fails b's null run before its
 // binary ran, as a directory outside the module or a failed overlay does:
 // nothing is known about b's tests, so its mutants take the per-mutant path,
 // never a no-verdict reason.
 //
 // It is not parallel: it captures the process-wide log.
+
+// TestANullRunThatCouldNotStartIsNotARedTest fails b's null run before its
 func TestANullRunThatCouldNotStartIsNotARedTest(t *testing.T) {
 	mod := prepareModule(t)
 	in := streamMutants(t, mod)
@@ -896,13 +639,14 @@ func TestANullRunThatCouldNotStartIsNotARedTest(t *testing.T) {
 	}
 }
 
-// TestPrepareTestsReadOutsideTheModule prepares a module whose test reads a
 // file beside the module, not in it, through the path runtime.Caller gives
 // its own source file and through a path relative to its package directory.
 // Both resolve only in the user's checkout, so the schema binary must be
 // built and run there: the null run passes, the mutant switched on fails the
 // test on its assertion, not on a missing file, and nothing is written into
 // the module.
+
+// TestPrepareTestsReadOutsideTheModule prepares a module whose test reads a
 func TestPrepareTestsReadOutsideTheModule(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
@@ -976,9 +720,10 @@ func TestAdd(t *testing.T) {
 	}
 }
 
-// TestPrepareBuildsWithTheRunsTags prepares a package whose every file needs
 // a build tag: the load, the type-check and the build must each be given it,
 // or the package has no files and its mutant is netted.
+
+// TestPrepareBuildsWithTheRunsTags prepares a package whose every file needs
 func TestPrepareBuildsWithTheRunsTags(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1008,5 +753,63 @@ func TestPrepareBuildsWithTheRunsTags(t *testing.T) {
 	}
 	if plan.Build.Binaries["tagged/pkg"] == "" || len(plan.Build.NoTests) != 0 {
 		t.Errorf("binaries %v, without tests %v; want tagged/pkg's test binary", plan.Build.Binaries, plan.Build.NoTests)
+	}
+}
+
+// TestPrepareNetsABuildThatTimesOutTwice gives the build of every package a
+// bound it cannot finish within, and requires each built twice, its mutants
+// netted, and the reason's first line to say the build timed out.
+func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
+	t.Parallel()
+	mod := twoPkgsModule(t)
+	in := streamMutants(t, mod)
+	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, _ int) error {
+		return slowFor(ctx, pkg, time.Hour)
+	}}
+	runs := &nullRuns{}
+	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, time.Minute, 50*time.Millisecond, runs.run, f.build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAccounting(t, in, plan)
+	if len(plan.Placed) != 0 {
+		t.Errorf("placed %d, want none", len(plan.Placed))
+	}
+	for _, n := range plan.Netted {
+		first, _, _ := strings.Cut(n.Reason, "\n")
+		if !strings.Contains(first, "timed out") || !strings.Contains(first, "retry") {
+			t.Errorf("reason %q, want its first line to say the build timed out after a retry", first)
+		}
+		if !strings.Contains(n.Reason, context.DeadlineExceeded.Error()) {
+			t.Errorf("reason %q lost the build's error", n.Reason)
+		}
+	}
+	for _, pkg := range []string{"twopkgs/ok", "twopkgs/bad"} {
+		if c := f.callsOf(pkg); c != 2 {
+			t.Errorf("%s built %d times, want 2", pkg, c)
+		}
+	}
+}
+
+// TestPrepareSlowBuildPlacesEveryMutant builds the twopkgs fixture with each
+// package's build taking far longer than the per-mutant compile allowance,
+// and requires every mutant placed: the per-mutant allowance bounds a
+// mutant's compile, not the one schema build of the whole run.
+func TestPrepareSlowBuildPlacesEveryMutant(t *testing.T) {
+	t.Parallel()
+	mod := twoPkgsModule(t)
+	in := streamMutants(t, mod)
+	const allowance = 20 * time.Millisecond
+	f := &fakeBuilds{realOnNil: true, answer: func(ctx context.Context, pkg string, _ int) error {
+		return slowFor(ctx, pkg, 10*allowance)
+	}}
+	runs := &nullRuns{}
+	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, allowance, 0, runs.run, f.build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAccounting(t, in, plan)
+	if len(plan.Netted) != 0 || len(plan.Placed) != len(in) {
+		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(plan).reasons, len(in))
 	}
 }

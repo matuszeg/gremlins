@@ -94,29 +94,6 @@ func slowFor(ctx context.Context, pkg string, d time.Duration) error {
 	}
 }
 
-// TestPrepareSlowBuildPlacesEveryMutant builds the twopkgs fixture with each
-// package's build taking far longer than the per-mutant compile allowance,
-// and requires every mutant placed: the per-mutant allowance bounds a
-// mutant's compile, not the one schema build of the whole run.
-func TestPrepareSlowBuildPlacesEveryMutant(t *testing.T) {
-	t.Parallel()
-	mod := twoPkgsModule(t)
-	in := streamMutants(t, mod)
-	const allowance = 20 * time.Millisecond
-	f := &fakeBuilds{realOnNil: true, answer: func(ctx context.Context, pkg string, _ int) error {
-		return slowFor(ctx, pkg, 10*allowance)
-	}}
-	runs := &nullRuns{}
-	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, allowance, 0, runs.run, f.build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkAccounting(t, in, plan)
-	if len(plan.Netted) != 0 || len(plan.Placed) != len(in) {
-		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(plan).reasons, len(in))
-	}
-}
-
 // TestBuildAllRetriesACutOffBuild fails each package's first build the way a
 // build cut off at the deadline, or killed by a signal or by the memory
 // limit, fails, and requires the package rebuilt once and its binary kept.
@@ -170,41 +147,6 @@ func TestBuildAllDoesNotRetryACompileError(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(errs[pkg]), "undefined: x") {
 		t.Errorf("error %v lost the compiler's output", errs[pkg])
-	}
-}
-
-// TestPrepareNetsABuildThatTimesOutTwice gives the build of every package a
-// bound it cannot finish within, and requires each built twice, its mutants
-// netted, and the reason's first line to say the build timed out.
-func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
-	t.Parallel()
-	mod := twoPkgsModule(t)
-	in := streamMutants(t, mod)
-	f := &fakeBuilds{answer: func(ctx context.Context, pkg string, _ int) error {
-		return slowFor(ctx, pkg, time.Hour)
-	}}
-	runs := &nullRuns{}
-	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, time.Minute, 50*time.Millisecond, runs.run, f.build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkAccounting(t, in, plan)
-	if len(plan.Placed) != 0 {
-		t.Errorf("placed %d, want none", len(plan.Placed))
-	}
-	for _, n := range plan.Netted {
-		first, _, _ := strings.Cut(n.Reason, "\n")
-		if !strings.Contains(first, "timed out") || !strings.Contains(first, "retry") {
-			t.Errorf("reason %q, want its first line to say the build timed out after a retry", first)
-		}
-		if !strings.Contains(n.Reason, context.DeadlineExceeded.Error()) {
-			t.Errorf("reason %q lost the build's error", n.Reason)
-		}
-	}
-	for _, pkg := range []string{"twopkgs/ok", "twopkgs/bad"} {
-		if c := f.callsOf(pkg); c != 2 {
-			t.Errorf("%s built %d times, want 2", pkg, c)
-		}
 	}
 }
 

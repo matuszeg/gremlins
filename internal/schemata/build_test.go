@@ -1,3 +1,5 @@
+//go:build !gremlins
+
 /*
  * Copyright 2026 The Gremlins Authors
  *
@@ -14,22 +16,20 @@
  *    limitations under the License.
  */
 
+// These tests build and run Go programs. The gremlins self-check runs a
+// package's tests once per mutant, so .gremlins.yaml leaves them out.
+
 package schemata_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/token"
-	"go/types"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,133 +40,7 @@ import (
 	"github.com/go-gremlins/gremlins/internal/schemata"
 )
 
-// loadPkg loads the package pattern of the fixture module dir the way the
-// engine will hand it to RewritePackage.
-func loadPkg(t *testing.T, dir, pattern string) *packages.Package {
-	t.Helper()
-
-	return loadPkgMode(t, dir, pattern, 0)
-}
-
-// loadPkgMode is loadPkg with extra load mode bits, such as NeedModule.
-func loadPkgMode(t *testing.T, dir, pattern string, extra packages.LoadMode) *packages.Package {
-	t.Helper()
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedTypes |
-			packages.NeedTypesInfo | packages.NeedSyntax | extra,
-		Dir: abs,
-	}
-	pkgs, err := packages.Load(cfg, pattern)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pkgs) != 1 || len(pkgs[0].Errors) > 0 {
-		t.Fatalf("load %s in %s: %d packages, errors %v", pattern, dir, len(pkgs), pkgs[0].Errors)
-	}
-
-	return pkgs[0]
-}
-
-// pkgSites discovers the default-mutator sites of every file of pkg and
-// numbers their mutants from 1 across the package.
-func pkgSites(pkg *packages.Package) []schemata.Site {
-	var all []schemata.Site
-	next := 0
-	for _, f := range pkg.Syntax {
-		sites, plain := discover(f, pkg.TypesInfo)
-		for _, s := range sites {
-			for i := range s.Muts {
-				s.Muts[i].ID += next
-			}
-			all = append(all, s)
-		}
-		next += len(plain)
-	}
-
-	return all
-}
-
-// breakTok returns a rewriter factory that wraps NewRewriter but rewrites
-// every site whose token is tok into a call to an undefined helper, which
-// does not type-check.
-func breakTok(tok token.Token) schemata.RewriterFactory {
-	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
-		rw := schemata.NewRewriter(info, files, prefix, h)
-
-		return func(s schemata.Site, inner func(ast.Node) string) (string, error) {
-			if e, ok := s.Node.(*ast.BinaryExpr); ok && s.Tok == tok {
-				return prefix + "Nope(" + inner(e.X) + ", " + inner(e.Y) + ")", nil
-			}
-
-			return rw(s, inner)
-		}
-	}
-}
-
-// unparsableTok returns a rewriter factory that wraps NewRewriter but rewrites
-// every site whose token is tok into text that does not parse: its error is
-// a parse error, not a type error.
-func unparsableTok(tok token.Token) schemata.RewriterFactory {
-	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
-		rw := schemata.NewRewriter(info, files, prefix, h)
-
-		return func(s schemata.Site, inner func(ast.Node) string) (string, error) {
-			if e, ok := s.Node.(*ast.BinaryExpr); ok && s.Tok == tok {
-				return "(" + inner(e.X) + " ++ " + inner(e.Y) + ")", nil
-			}
-
-			return rw(s, inner)
-		}
-	}
-}
-
-// refuseTok returns a rewriter factory that wraps NewRewriter but refuses
-// every site whose token is tok.
-func refuseTok(tok token.Token) schemata.RewriterFactory {
-	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
-		rw := schemata.NewRewriter(info, files, prefix, h)
-
-		return func(s schemata.Site, inner func(ast.Node) string) (string, error) {
-			if s.Tok == tok {
-				return "", schemata.ErrUnsupported
-			}
-
-			return rw(s, inner)
-		}
-	}
-}
-
-// blameChild returns a rewriter factory that wraps NewRewriter but rewrites
-// every site whose token is tok into a call whose second argument must be a
-// string. The operand there is an int, and the error is reported at the
-// operand's text: where the site's own text has a nested site, inside that
-// nested site's, though the nested site is not at fault.
-func blameChild(tok token.Token) schemata.RewriterFactory {
-	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
-		rw := schemata.NewRewriter(info, files, prefix, h)
-
-		return func(s schemata.Site, inner func(ast.Node) string) (string, error) {
-			if e, ok := s.Node.(*ast.BinaryExpr); ok && s.Tok == tok {
-				return "func(a int, b string) int { return a + len(b) }(" + inner(e.X) + ", " + inner(e.Y) + ")", nil
-			}
-
-			return rw(s, inner)
-		}
-	}
-}
-
-// siteKey identifies a site by its node, for accounting.
-func siteKey(fset *token.FileSet, s schemata.Site) string {
-	return fset.Position(s.Node.Pos()).String() + " " + s.Tok.String()
-}
-
 // TestRewritePackage checks the type-check gate: which sites are placed,
-// which are dropped and why, that placed and dropped together are exactly the
-// input sites, and that the files returned type-check.
 func TestRewritePackage(t *testing.T) {
 	t.Parallel()
 	type want struct {
@@ -298,95 +172,10 @@ func TestRewritePackage(t *testing.T) {
 	}
 }
 
-// checkOverlay requires the package in dir, with files laid over it, to
 // type-check (its tests included), and every rewritten file to keep the line
 // count of the original.
-func checkOverlay(t *testing.T, dir string, files map[string][]byte) {
-	t.Helper()
-	cfg := &packages.Config{
-		Mode:    packages.NeedName | packages.NeedTypes | packages.NeedSyntax,
-		Dir:     dir,
-		Tests:   true,
-		Overlay: files,
-	}
-	pkgs, err := packages.Load(cfg, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	packages.Visit(pkgs, nil, func(p *packages.Package) {
-		for _, e := range p.Errors {
-			t.Errorf("overlay does not type-check: %v", e)
-		}
-	})
-	for path, content := range files {
-		orig, err := os.ReadFile(path) //nolint:gosec // G304: a path RewritePackage returned, in a fixture
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Equal(orig, content) {
-			t.Errorf("%s returned unchanged", path)
-		}
-		if got, want := bytes.Count(content, []byte("\n")), bytes.Count(orig, []byte("\n")); got != want {
-			t.Errorf("%s: %d lines, original %d", path, got, want)
-		}
-	}
-}
-
-// mutantID returns the id of the mutant of type mt at the site with token tok.
-func mutantID(t *testing.T, sites []schemata.Site, tok token.Token, mt mutator.Type) int {
-	t.Helper()
-	for _, s := range sites {
-		if s.Tok != tok {
-			continue
-		}
-		for _, m := range s.Muts {
-			if m.Type == mt {
-				return m.ID
-			}
-		}
-	}
-	t.Fatalf("no %s mutant at %s", mt, tok)
-
-	return 0
-}
-
-// runTestBinary runs the test binary bin in dir with GREMLINS_MUTANT=id.
-func runTestBinary(t *testing.T, bin, dir string, id int) ([]byte, error) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-test.timeout=50s")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GREMLINS_MUTANT="+strconv.Itoa(id), "GREMLINS_REACHED=")
-
-	return cmd.CombinedOutput()
-}
-
-// symlinkedDir is a fresh directory reached through a symlink, as macOS's
-// TMPDIR is (/var is a link to /private/var). A work directory like that once
-// built every binary from the unmutated source: the go command resolved its
-// working directory and the overlay's unresolved keys matched nothing. Where
-// a symlink cannot be made (Windows without the privilege) it is the
-// directory itself.
-func symlinkedDir(t *testing.T) string {
-	t.Helper()
-	target := t.TempDir()
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(target, link); err != nil {
-		t.Logf("no symlink, so the work directory is not reached through one: %v", err)
-
-		return target
-	}
-
-	return link
-}
 
 // TestBuildAll builds schemata in the module itself: every package that
-// builds has a test binary running the schema, a package that does not build
-// is reported without costing the others theirs, and the module is untouched.
 func TestBuildAll(t *testing.T) {
 	t.Parallel()
 	type pkgCase struct {
@@ -490,29 +279,7 @@ func TestBuildAll(t *testing.T) {
 	}
 }
 
-// snapshot reads every file under dir.
-func snapshot(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	files := map[string]string{}
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := os.ReadFile(path) //nolint:gosec // G304: a file under the fixture module
-		files[path] = string(b)
-
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return files
-}
-
 // TestBuildAllReportsMissingTestFiles checks that a package without tests
-// is recorded as having none, with neither an error nor a binary path that
-// does not exist.
 func TestBuildAllReportsMissingTestFiles(t *testing.T) {
 	t.Parallel()
 	modRoot, err := filepath.Abs("testdata/oldgo")
@@ -525,10 +292,11 @@ func TestBuildAllReportsMissingTestFiles(t *testing.T) {
 	}
 }
 
-// TestBuildAllEmbedsOriginalSourcePaths builds a package whose test reads the
 // file runtime.Caller names for a function of the rewritten file, and runs it
 // with no mutant and under a mutant of that file: the file it reads must hold
 // the original source, as it does without schemata, not the rewrite.
+
+// TestBuildAllEmbedsOriginalSourcePaths builds a package whose test reads the
 func TestBuildAllEmbedsOriginalSourcePaths(t *testing.T) {
 	t.Parallel()
 	modRoot := writeModule(t, map[string][]byte{
@@ -563,8 +331,9 @@ func TestBuildAllEmbedsOriginalSourcePaths(t *testing.T) {
 	}
 }
 
-// TestBuildAllHonoursTimeout checks that the timeout bounds the build and its
 // retry: a timeout already spent fails every package, as timed out.
+
+// TestBuildAllHonoursTimeout checks that the timeout bounds the build and its
 func TestBuildAllHonoursTimeout(t *testing.T) {
 	t.Parallel()
 	modRoot, err := filepath.Abs("testdata/twopkgs")
@@ -582,8 +351,9 @@ func TestBuildAllHonoursTimeout(t *testing.T) {
 	}
 }
 
-// TestBinaryNamesDoNotCollide checks that import paths that sanitise alike
 // still get distinct binaries.
+
+// TestBinaryNamesDoNotCollide checks that import paths that sanitise alike
 func TestBinaryNamesDoNotCollide(t *testing.T) {
 	t.Parallel()
 	names := schemata.BinaryNames([]string{"a/b", "a_b", "a.b", "a/b/c", "a_b_c", "x"})
@@ -602,10 +372,11 @@ func TestBinaryNamesDoNotCollide(t *testing.T) {
 	}
 }
 
-// TestRewritePackageGoVersionFromTheLoadedModule checks the module's go
 // version where Prepare reads it: from pkg.Module, which a NeedModule load
 // fills -- not from the go.mod on disk, which is the fallback for a package
 // loaded without it.
+
+// TestRewritePackageGoVersionFromTheLoadedModule checks the module's go
 func TestRewritePackageGoVersionFromTheLoadedModule(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -654,37 +425,12 @@ func TestRewritePackageGoVersionFromTheLoadedModule(t *testing.T) {
 	}
 }
 
-// TestRewritePackageTypeChecksWithTheTags checks a package whose every file
 // needs a build tag: without the tag the type-check sees only the helper file,
 // and a rewrite that does not type-check would be placed.
-func TestRewritePackageTypeChecksWithTheTags(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	for name, content := range map[string]string{
-		"go.mod": "module tagged\n\ngo 1.21\n",
-		"add.go": "//go:build schematag\n\npackage tagged\n\nfunc Add(a, b int) int { return a + b }\n",
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cfg := &packages.Config{
-		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax,
-		Dir:        dir,
-		BuildFlags: []string{"-tags=schematag"},
-	}
-	pkgs, err := packages.Load(cfg, ".")
-	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) > 0 {
-		t.Fatalf("load: %v %v", err, pkgs)
-	}
-	_, placed, dropped := schemata.RewritePackageWith(context.Background(), pkgs[0], pkgSites(pkgs[0]), "schematag", breakTok(token.ADD))
-	if len(placed) != 0 || len(dropped) != 1 || !strings.Contains(dropped[0].Err.Error(), "undefined: _gremlinsNope") {
-		t.Errorf("placed %v, dropped %v; want the broken + dropped for its type error", placed, dropped)
-	}
-}
+
+// is no type error, is seen and blamed on its site like one.
 
 // TestRewritePackageDropsASiteThatDoesNotParse checks that a parse error, which
-// is no type error, is seen and blamed on its site like one.
 func TestRewritePackageDropsASiteThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
