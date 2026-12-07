@@ -285,7 +285,20 @@ func (p *preparer) rewrite(ctx context.Context, tags string) (map[string]map[str
 				p.net(mu.ID-1, d.Err.Error())
 			}
 		}
-		if len(placed) > 0 {
+		// Only a mutant of a placed site is compiled in; any other the
+		// package has, accounted for nowhere above, is netted all the same.
+		inBuild := map[int]bool{}
+		for _, s := range placed {
+			for _, mu := range s.Muts {
+				inBuild[mu.ID-1] = true
+			}
+		}
+		for _, i := range groups[lp] {
+			if !inBuild[i] {
+				p.net(i, notPlaced)
+			}
+		}
+		if files != nil {
 			rewritten[lp.PkgPath] = files
 			placedPkgs = append(placedPkgs, lp.PkgPath)
 		}
@@ -405,6 +418,10 @@ func (p *preparer) nullCheck(ctx context.Context, b *Build, failed map[string]st
 	return nil
 }
 
+// notPlaced is the reason a mutant is netted when its package was rewritten
+// without its site, and no other reason was given.
+const notPlaced = "schemata: mutant not placed in the rewrite"
+
 // noTestPackage is the reason a mutant is netted when its package's mutants
 // select no test package: what to run then is the per-mutant path's to decide.
 const noTestPackage = "no test package selected"
@@ -441,11 +458,10 @@ func (p *preparer) netFailed(need map[string][]string, failed map[string]string,
 
 			continue
 		}
+		// net keeps the first reason: the first failed package's.
 		for _, pkg := range pkgs {
 			if r, ok := failed[pkg]; ok {
 				p.net(i, r)
-
-				break
 			}
 		}
 	}
@@ -473,11 +489,9 @@ func loadPackages(ctx context.Context, modRoot, tags string, patterns []string) 
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes |
 			packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule | packages.NeedDeps | packages.NeedImports,
-		Context: ctx,
-		Dir:     modRoot,
-	}
-	if tags != "" {
-		cfg.BuildFlags = []string{"-tags", tags}
+		Context:    ctx,
+		Dir:        modRoot,
+		BuildFlags: []string{"-tags=" + tags},
 	}
 	pkgs, err := packages.Load(cfg, patterns...)
 	if err != nil {
@@ -495,15 +509,16 @@ const shortReasonLimit = 200
 // bytes without splitting a character.
 func shortReason(reason string) string {
 	short, _, _ := strings.Cut(reason, "\n")
-	if len(short) <= shortReasonLimit {
-		return short
-	}
-	short = short[:shortReasonLimit]
-	for len(short) > 0 && !utf8.ValidString(short) {
-		short = short[:len(short)-1]
+	cut := len(short)
+	if cut > shortReasonLimit {
+		// Back to the start of the character the limit falls in.
+		cut = shortReasonLimit
+		for cut > 0 && !utf8.RuneStart(short[cut]) {
+			cut--
+		}
 	}
 
-	return short
+	return short[:cut]
 }
 
 // firstLine is the first non-empty line of err's message.

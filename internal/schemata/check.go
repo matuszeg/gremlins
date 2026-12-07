@@ -154,7 +154,7 @@ func rewritePackage(ctx context.Context, pkg *packages.Package, sites []Site, ta
 		if len(typeErrs) == 0 {
 			return overlay, liveSites(files), dropped
 		}
-		bad, unattributable := attribute(typeErrs, overlay, spans)
+		bad, unattributable := attribute(typeErrs, spans)
 		if unattributable != "" {
 			return nil, nil, dropAll(dropped, liveSites(files), fmt.Errorf("%w: %s", ErrUnattributable, unattributable))
 		}
@@ -359,15 +359,12 @@ func typeCheck(ctx context.Context, dir string, overlay map[string][]byte, tags 
 		// loader asks `go list -export` for their export data, which
 		// compiles the overlaid package itself for its test variants and
 		// reports its type errors again, without a position.
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
-			packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax,
-		Context: ctx,
-		Dir:     dir,
-		Tests:   true,
-		Overlay: overlay,
-	}
-	if tags != "" {
-		cfg.BuildFlags = []string{"-tags", tags}
+		Mode:       packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax,
+		Context:    ctx,
+		Dir:        dir,
+		Tests:      true,
+		Overlay:    overlay,
+		BuildFlags: []string{"-tags=" + tags},
 	}
 	pkgs, err := packages.Load(cfg, ".")
 	if err != nil {
@@ -380,11 +377,11 @@ func typeCheck(ctx context.Context, dir string, overlay map[string][]byte, tags 
 			out = append(out, typeError{file: pos.Filename, offset: pos.Offset, msg: e.Error()})
 		}
 		for _, e := range p.Errors {
-			if e.Kind == packages.TypeError {
-				continue // in TypeErrors, with an exact position
+			// A type error is in TypeErrors too, with an exact position.
+			if e.Kind != packages.TypeError {
+				file, offset := errorPos(e.Pos, overlay)
+				out = append(out, typeError{file: file, offset: offset, msg: e.Error()})
 			}
-			file, offset := errorPos(e.Pos, overlay)
-			out = append(out, typeError{file: file, offset: offset, msg: e.Error()})
 		}
 	}
 
@@ -429,16 +426,17 @@ func cutLast(s, sep string) (string, string, bool) {
 
 // attribute maps each type error to the innermost placed site whose rendered
 // span contains it. It returns the sites to drop, by node, with their
-// messages, or the message of the first error that lies in no placed site.
-func attribute(errs []typeError, overlay map[string][]byte, spans map[string][]renderedSpan) (map[ast.Node]string, string) {
+// messages, or the message of the first error that lies in no placed site --
+// an error without a position, or in a file no site was rendered into, lies
+// in none.
+func attribute(errs []typeError, spans map[string][]renderedSpan) (map[ast.Node]string, string) {
 	bad := map[ast.Node]string{}
 	for _, e := range errs {
-		if _, ok := overlay[e.file]; !ok || e.offset < 0 {
-			return nil, e.msg
-		}
 		var inner *renderedSpan
+		// Spans are listed parents first, so on a tie in length the later
+		// span, nested deeper, is the inner one.
 		for i, s := range spans[e.file] {
-			if s.start <= e.offset && e.offset < s.end && (inner == nil || s.end-s.start < inner.end-inner.start) {
+			if s.start <= e.offset && e.offset < s.end && (inner == nil || s.end-s.start <= inner.end-inner.start) {
 				inner = &spans[e.file][i]
 			}
 		}

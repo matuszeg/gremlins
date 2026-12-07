@@ -112,6 +112,23 @@ func breakTok(tok token.Token) schemata.RewriterFactory {
 	}
 }
 
+// unparsableTok returns a rewriter factory that wraps NewRewriter but rewrites
+// every site whose token is tok into text that does not parse: its error is
+// a parse error, not a type error.
+func unparsableTok(tok token.Token) schemata.RewriterFactory {
+	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
+		rw := schemata.NewRewriter(info, files, prefix, h)
+
+		return func(s schemata.Site, inner func(ast.Node) string) (string, error) {
+			if e, ok := s.Node.(*ast.BinaryExpr); ok && s.Tok == tok {
+				return "(" + inner(e.X) + " ++ " + inner(e.Y) + ")", nil
+			}
+
+			return rw(s, inner)
+		}
+	}
+}
+
 // refuseTok returns a rewriter factory that wraps NewRewriter but refuses
 // every site whose token is tok.
 func refuseTok(tok token.Token) schemata.RewriterFactory {
@@ -639,5 +656,54 @@ func TestRewritePackageGoVersionFromTheLoadedModule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRewritePackageTypeChecksWithTheTags checks a package whose every file
+// needs a build tag: without the tag the type-check sees only the helper file,
+// and a rewrite that does not type-check would be placed.
+func TestRewritePackageTypeChecksWithTheTags(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod": "module tagged\n\ngo 1.21\n",
+		"add.go": "//go:build schematag\n\npackage tagged\n\nfunc Add(a, b int) int { return a + b }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &packages.Config{
+		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedTypes | packages.NeedTypesInfo | packages.NeedSyntax,
+		Dir:        dir,
+		BuildFlags: []string{"-tags=schematag"},
+	}
+	pkgs, err := packages.Load(cfg, ".")
+	if err != nil || len(pkgs) != 1 || len(pkgs[0].Errors) > 0 {
+		t.Fatalf("load: %v %v", err, pkgs)
+	}
+	_, placed, dropped := schemata.RewritePackageWith(context.Background(), pkgs[0], pkgSites(pkgs[0]), "schematag", breakTok(token.ADD))
+	if len(placed) != 0 || len(dropped) != 1 || !strings.Contains(dropped[0].Err.Error(), "undefined: _gremlinsNope") {
+		t.Errorf("placed %v, dropped %v; want the broken + dropped for its type error", placed, dropped)
+	}
+}
+
+// TestRewritePackageDropsASiteThatDoesNotParse checks that a parse error, which
+// is no type error, is seen and blamed on its site like one.
+func TestRewritePackageDropsASiteThatDoesNotParse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod": "module parse\n\ngo 1.21\n",
+		"p.go":   "package parse\n\nfunc F(a, b int) int { return a * b }\n\nfunc G(a, b int) int { return a + b }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg := loadPkg(t, dir, ".")
+	_, placed, dropped := schemata.RewritePackageWith(context.Background(), pkg, pkgSites(pkg), "", unparsableTok(token.MUL))
+	if len(placed) != 1 || placed[0].Tok != token.ADD || len(dropped) != 1 || !errors.Is(dropped[0].Err, schemata.ErrTypeCheck) {
+		t.Errorf("placed %v, dropped %v; want + placed and * dropped for its parse error", placed, dropped)
 	}
 }

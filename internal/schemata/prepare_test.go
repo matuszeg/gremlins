@@ -816,8 +816,8 @@ func TestPrepareRelativeRoot(t *testing.T) {
 // TestARedNullRunNamesItsTestsAndOverridesOtherReasons fails a's null run every
 // time, as a test red with no mutant does. Every mutant of a is then netted for
 // that, including the two += mutants that would otherwise go to the
-// per-mutant path as unsupported sites, where the red test would "kill" them
-// (#1397 in matuszeg/plumage); each entry names the red package, and the log
+// per-mutant path as unsupported sites, where the red test would "kill" them;
+// each entry names the red package, and the log
 // names the failing test.
 //
 // It is not parallel: it captures the process-wide log.
@@ -978,5 +978,40 @@ func TestAdd(t *testing.T) {
 	}
 	if changed := before.Changed(gomodule.TakeSnapshot(mod.Root)); len(changed) != 0 {
 		t.Errorf("the mutant run changed the module: %v", changed)
+	}
+}
+
+// TestPrepareBuildsWithTheRunsTags prepares a package whose every file needs
+// a build tag: the load, the type-check and the build must each be given it,
+// or the package has no files and its mutant is netted.
+func TestPrepareBuildsWithTheRunsTags(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":          "module tagged\n\ngo 1.21\n",
+		"pkg/add.go":      "//go:build schematag\n\npackage pkg\n\nfunc Add(a, b int) int { return a + b }\n",
+		"pkg/add_test.go": "//go:build schematag\n\npackage pkg\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 3) != 5 {\n\t\tt.Fatal(Add(2, 3))\n\t}\n}\n",
+	}
+	for name, content := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mod := gomodule.GoModule{Name: "tagged", Root: root, CallingDir: "."}
+	in := streamMutants(t, mod)
+
+	plan, err := schemata.Prepare(context.Background(), mod, t.TempDir(), "schematag", in, ownPackage, 2*time.Minute, 0, (&nullRuns{}).run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Netted) != 0 || len(plan.Placed) != 1 {
+		t.Errorf("placed %d, netted %+v; want the one mutant placed", len(plan.Placed), plan.Netted)
+	}
+	if plan.Build.Binaries["tagged/pkg"] == "" || len(plan.Build.NoTests) != 0 {
+		t.Errorf("binaries %v, without tests %v; want tagged/pkg's test binary", plan.Build.Binaries, plan.Build.NoTests)
 	}
 }

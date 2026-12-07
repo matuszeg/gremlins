@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -43,7 +44,7 @@ var ErrNoTestBinary = errors.New("schemata: package has no test binary (no test 
 
 // waitDelay bounds how long a killed `go test -c` may hold its output open
 // through the compiler processes it started.
-const waitDelay = 5 * time.Second
+const waitDelay = 5 * time.Second //nomutant:arithmetic-base a constant declaration has no coverage block to run
 
 // Build is the schema build of a module: the rewritten files the go
 // command's -overlay lays over the module's own, and the test binaries built
@@ -215,12 +216,10 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	}
 	log.Infof("schemata: rebuilding %d packages whose build was cut off\n", len(retry))
 	for p, err := range round(retry, max(1, runtime.GOMAXPROCS(0)/2)) {
-		if ctx.Err() != nil {
-			errs[p] = err
-
-			continue
+		if ctx.Err() == nil {
+			err = &buildError{pkg: p, kind: classifyBuild(err), retried: true, err: err}
 		}
-		errs[p] = &buildError{pkg: p, kind: classifyBuild(err), retried: true, err: err}
+		errs[p] = err
 	}
 
 	return b, errs
@@ -345,10 +344,7 @@ func writeOverlay(workDir, dir, src string, rels []string) (string, error) {
 		return "", fmt.Errorf("schemata: overlay: %w", err)
 	}
 	_, err = f.Write(data)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	if err := errors.Join(err, f.Close()); err != nil {
 		return "", fmt.Errorf("schemata: overlay: %w", err)
 	}
 
@@ -364,11 +360,7 @@ func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("schemata: build %s: %w", pkg, err)
 	}
-	args := []string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", bin}
-	if tags != "" {
-		args = append(args, "-tags", tags)
-	}
-	args = append(args, pkg)
+	args := []string{"test", "-c", "-vet=off", "-tags=" + tags, "-overlay=" + overlay, "-o", bin, pkg}
 	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: a fixed tool, the package list is the caller's
 	cmd.Dir = dir
 	// PWD, because the go command takes its working directory from it when it
@@ -428,6 +420,9 @@ func showsOutOfMemory(s string) bool {
 	return false
 }
 
+// unsafeNameChars matches what binaryNames replaces in an import path.
+var unsafeNameChars = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
 // binaryNames gives each import path a distinct file name for its test
 // binary: the path with every character outside [A-Za-z0-9._-] replaced by
 // '_', suffixed with a counter when two paths sanitise alike.
@@ -438,14 +433,7 @@ func binaryNames(pkgs []string) map[string]string {
 	names := make(map[string]string, len(sorted))
 	used := map[string]bool{}
 	for _, p := range sorted {
-		base := strings.Map(func(r rune) rune {
-			switch {
-			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
-				return r
-			}
-
-			return '_'
-		}, p)
+		base := unsafeNameChars.ReplaceAllString(p, "_")
 		name := base + ".test"
 		for i := 2; used[name]; i++ {
 			name = base + "-" + strconv.Itoa(i) + ".test"
@@ -469,4 +457,4 @@ func BuildTimeout(configured, allowance time.Duration, pkgs int) time.Duration {
 }
 
 // minBuildTimeout is the least bound BuildTimeout derives.
-const minBuildTimeout = 10 * time.Minute
+const minBuildTimeout = 10 * time.Minute //nomutant:arithmetic-base a constant declaration has no coverage block to run
