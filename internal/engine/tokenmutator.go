@@ -53,6 +53,7 @@ type TokenMutator struct {
 	origSnippet    []byte
 	mutatedSnippet []byte
 	testsRun       []string
+	outcome        mutator.Outcome
 }
 
 // NewTokenMutant initialises a TokenMutator.
@@ -240,6 +241,16 @@ func (m *TokenMutator) TestsRun() []string {
 // SetTestsRun records the tests run against the TokenMutator.
 func (m *TokenMutator) SetTestsRun(tests []string) {
 	m.testsRun = tests
+}
+
+// Outcome returns what testing the TokenMutator found besides its status.
+func (m *TokenMutator) Outcome() mutator.Outcome {
+	return m.outcome
+}
+
+// SetOutcome records what testing the TokenMutator found besides its status.
+func (m *TokenMutator) SetOutcome(o mutator.Outcome) {
+	m.outcome = o
 }
 
 // MutatedSnippet returns the mutated code snippet around the mutation point.

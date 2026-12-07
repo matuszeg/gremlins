@@ -183,6 +183,11 @@ func NewExecutorDealer(ctx context.Context, mod gomodule.GoModule, wdd workdir.D
 	return &jd
 }
 
+// Timeout returns how long each mutant's tests are allowed.
+func (m MutantExecutorDealer) Timeout() time.Duration {
+	return m.testExecutionTime
+}
+
 // NewExecutor returns a new workerpool.Executor for the given mutator.Mutator.
 // It gets an output channel of mutator.Mutator and a sync.WaitGroup. The channel
 // will stream the results of the executor, and the wait group will be done when the
@@ -249,6 +254,7 @@ func (m *mutantExecutor) Start(w *workerpool.Worker) {
 	}
 	if m.runCtx.Err() != nil {
 		m.mutant.SetStatus(mutator.Skipped)
+		m.mutant.SetOutcome(mutator.Outcome{Reason: mutator.ReasonInterrupted})
 		m.outCh <- m.mutant
 
 		return
@@ -272,17 +278,24 @@ func (m *mutantExecutor) Start(w *workerpool.Worker) {
 	if err != nil {
 		log.Errorf("failed to apply mutation at %s - %s\n\t%v", m.mutant.Position(), m.mutant.Status(), err)
 		m.mutant.SetStatus(mutator.Errored)
+		m.mutant.SetOutcome(mutator.Outcome{Reason: mutator.ReasonApplyFailed, Detail: err.Error()})
 		m.outCh <- m.mutant
 
 		return
 	}
 
-	m.mutant.SetStatus(m.runTests(rootDir, overlay, m.mutant.Pkg()))
+	start := time.Now()
+	status, outcome := m.runTests(rootDir, overlay, m.mutant.Pkg())
+	outcome.Elapsed, outcome.Timeout = time.Since(start), m.testExecutionTime
+	m.mutant.SetStatus(status)
+	m.mutant.SetOutcome(outcome)
 
 	m.outCh <- m.mutant
 }
 
-func (m *mutantExecutor) runTests(rootDir, overlay, pkg string) mutator.Status {
+// runTests returns the mutant's status and, when the status does not say it
+// all, why.
+func (m *mutantExecutor) runTests(rootDir, overlay, pkg string) (mutator.Status, mutator.Outcome) {
 	ctx, cancel := context.WithTimeout(m.runCtx, m.testExecutionTime)
 	defer cancel()
 
@@ -312,48 +325,54 @@ func (m *mutantExecutor) runTests(rootDir, overlay, pkg string) mutator.Status {
 
 	if err != nil && m.runCtx.Err() != nil {
 		// The run was interrupted before the tests reached a verdict.
-		return mutator.Skipped
+		return mutator.Skipped, mutator.Outcome{Reason: mutator.ReasonInterrupted}
 	}
 	if used > 0 {
-		log.Errorf("test run for %s ended by --test-memory-limit: it used %d MiB of %d MiB\n",
-			m.mutant.Position(), used>>20, m.testMemoryLimit>>20)
+		detail := fmt.Sprintf("it used %d MiB of %d MiB", used>>20, m.testMemoryLimit>>20)
+		log.Errorf("test run for %s ended by --test-memory-limit: %s\n", m.mutant.Position(), detail)
 
-		return mutator.Errored
+		return mutator.Errored, mutator.Outcome{Reason: mutator.ReasonMemoryLimit, Detail: detail}
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return mutator.TimedOut
+		return mutator.TimedOut, mutator.Outcome{Reason: mutator.ReasonTimeout}
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		code := exitErr.ExitCode()
 		buildFailed, failedRun := out.sawBuildFailure(), out.sawFailedTestRun()
 		status := getTestFailedStatus(code, buildFailed, failedRun)
+		var outcome mutator.Outcome
 		switch {
+		case status == mutator.NotViable:
+			outcome = mutator.Outcome{Reason: mutator.ReasonBuildFailed}
 		case status != mutator.Errored:
 		case code != 1:
 			// No verdict is exit 1 or a signal (a negative code). The error
 			// carries the signal name ("signal: killed"), which tells an OOM
 			// kill apart from a crash.
 			log.Errorf("test run for %s reached no verdict: %v\n", m.mutant.Position(), exitErr)
+			outcome = mutator.Outcome{Reason: mutator.ReasonSignal, Detail: exitErr.Error()}
 		case out.sawSignalledTestBinary():
 			log.Errorf("test run for %s reached no verdict: the test binary was terminated by a signal\n",
 				m.mutant.Position())
+			outcome = mutator.Outcome{Reason: mutator.ReasonSignal, Detail: "the test binary was terminated by a signal"}
 		default:
 			log.Errorf("test run for %s reached no verdict: go test exited 1, but no test binary ran and failed;"+
 				" its output began: %s\n", m.mutant.Position(), out.firstLine())
+			outcome = mutator.Outcome{Reason: mutator.ReasonNoFailingTest, Detail: out.firstLine()}
 		}
 
-		return status
+		return status, outcome
 	}
 	// A run that passed but left a process holding its output is still a pass.
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		log.Errorf("test run for %s reached no verdict: the test command could not start: %v\n",
 			m.mutant.Position(), err)
 
-		return mutator.Errored
+		return mutator.Errored, mutator.Outcome{Reason: mutator.ReasonStartFailed, Detail: err.Error()}
 	}
 
-	return mutator.Lived
+	return mutator.Lived, mutator.Outcome{}
 }
 
 // packages returns the packages whose tests judge a mutant in pkg: pkg itself

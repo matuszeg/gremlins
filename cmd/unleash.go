@@ -394,6 +394,14 @@ func run(ctx context.Context, mod gomodule.GoModule, workDir string, sel mutantS
 	mut := engine.New(mod, codeData, jDealer, engineOpts...)
 	results := mut.Run(ctx)
 	results.BaselineUnverified = cProfile.BaselineUnverified
+	results.Timeout = jDealer.Timeout()
+	if fDiff != nil {
+		results.DiffBase = configuration.Get[string](configuration.UnleashDiffRef)
+	}
+	if testMap != nil {
+		tests, reused := testMap.Stats()
+		results.TestMap = &report.TestMapStats{Tests: tests, Mapped: testMap.Len(), Reused: reused}
+	}
 
 	return results, nil
 }

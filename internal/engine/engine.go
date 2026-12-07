@@ -134,16 +134,18 @@ func (mu *Engine) Discover() []mutator.Mutator {
 // For each file it will scan for tokenMutations and gather all the mutants found.
 func (mu *Engine) Run(ctx context.Context) report.Results {
 	mu.mutantStream = make(chan mutator.Mutator)
-	unmatched := make(chan []string, 1)
+	walkedCh := make(chan map[string]bool, 1)
 	go func() {
 		defer close(mu.mutantStream)
-		unmatched <- mu.diffUnmatched(mu.walk())
+		walkedCh <- mu.walk()
 	}()
 
 	start := time.Now()
 	res := mu.executeTests(ctx)
 	select {
-	case res.DiffUnmatched = <-unmatched:
+	case walked := <-walkedCh:
+		res.DiffUnmatched = mu.diffUnmatched(walked)
+		res.DiffFiles = mu.diffFiles(walked)
 	default: // cancelled before the walk finished
 	}
 	res.Elapsed = time.Since(start)
@@ -193,6 +195,20 @@ func (mu *Engine) diffUnmatched(walked map[string]bool) []string {
 	}
 
 	return changed
+}
+
+// diffFiles lists the Go files the diff changed, with their changed lines.
+func (mu *Engine) diffFiles(walked map[string]bool) []report.DiffFile {
+	var files []report.DiffFile
+	for _, name := range mu.codeData.Diff.ChangedGoFiles() {
+		f := report.DiffFile{Name: name, Walked: walked[name]}
+		for _, c := range mu.codeData.Diff[diff.FileName(name)] {
+			f.Changes = append(f.Changes, [2]int{c.StartLine, c.EndLine})
+		}
+		files = append(files, f)
+	}
+
+	return files
 }
 
 // buildContext is go/build's default context (GOOS, GOARCH, cgo) plus the
@@ -329,12 +345,16 @@ func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.F
 			continue
 		}
 		pos := set.Position(node.TokPos)
-		if directives.isSuppressed(pos, mutantType) {
+		if note, ok := directives.suppression(pos, mutantType); ok {
 			tm.SetStatus(mutator.Skipped)
+			tm.SetOutcome(mutator.Outcome{Reason: mutator.ReasonSuppressed, Detail: note})
 		} else {
 			// A selected mutant with no coverage to consult is tested.
 			unknown := mu.mutantIDs != nil && mu.codeData.Cov == nil
 			tm.SetStatus(mu.mutationStatus(pos, unknown || inSpans(evaluated, node.TokPos)))
+			if tm.Status() == mutator.Skipped {
+				tm.SetOutcome(mutator.Outcome{Reason: mutator.ReasonNotInDiff})
+			}
 		}
 
 		mu.mutantStream <- tm
