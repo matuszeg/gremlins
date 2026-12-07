@@ -144,9 +144,6 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
-// directory holding b's rewritten source, where the helper file sits beside
-// it: the fixture's original-source check is then not vacuous.
-
 func TestPrepareNets(t *testing.T) {
 	t.Parallel()
 	a, b := prepareMod+"/a", prepareMod+"/b"
@@ -279,11 +276,10 @@ func TestPrepareStopsWhenCancelled(t *testing.T) {
 	}
 }
 
+// TestPrepareBuildSet checks that Prepare builds exactly the packages the
 // mutants select: an unselected package of a mutant is not built, a mutant
 // whose selection is empty is netted, and a selected package with no test
 // files is no failure -- its run passes without reach -- and no binary.
-
-// TestPrepareBuildSet checks that Prepare builds exactly the packages the
 func TestPrepareBuildSet(t *testing.T) {
 	t.Parallel()
 	mod := prepareModule(t)
@@ -349,14 +345,13 @@ func TestPrepareBuildSet(t *testing.T) {
 	}
 }
 
+// TestPrepareLogsShortReasons nets twopkgs' mutants with long reasons -- a
 // null run of bad failing with a first line past 200 bytes, a build failing
 // with many lines for ok -- and requires each mutant's log line to carry the
 // reason's first line, cut to 200 bytes, and the full reason to be logged
 // once per package.
 //
 // It is not parallel: it captures the process-wide log.
-
-// TestPrepareLogsShortReasons nets twopkgs' mutants with long reasons -- a
 func TestPrepareLogsShortReasons(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("testdata", "twopkgs"))
 	if err != nil {
@@ -428,10 +423,9 @@ func TestPrepareLogsShortReasons(t *testing.T) {
 	}
 }
 
+// TestPrepareStopsLoadingWhenCancelled cancels Prepare while it loads and
 // type-checks the fixture's packages and requires it to return the
 // context's error within two seconds: the loads must honour the context.
-
-// TestPrepareStopsLoadingWhenCancelled cancels Prepare while it loads and
 func TestPrepareStopsLoadingWhenCancelled(t *testing.T) {
 	t.Parallel()
 	mod := prepareModule(t)
@@ -447,9 +441,10 @@ func TestPrepareStopsLoadingWhenCancelled(t *testing.T) {
 	}
 }
 
-// wraps.
-
 // TestPrepareLineDirective holds a mutant whose position a line directive
+// moves onto another operator of its own file to the per-mutant path: the
+// engine names mutants by adjusted positions, and placing one at the operator
+// the adjusted position names would switch the wrong operator.
 func TestPrepareLineDirective(t *testing.T) {
 	t.Parallel()
 	src := "package l\n\nfunc Add(a, b int) int { return a + b }\nfunc Mul(a, b int) int { return a * b }\nfunc Sub(a, b int) int { return a /*line l.go:3:35*/- b }\n"
@@ -518,12 +513,11 @@ func TestPrepareLineDirective(t *testing.T) {
 	}
 }
 
+// TestPrepareRelativeRoot runs Prepare over a module whose root is relative,
 // as gomodule.Init gives it for a relative target: go/packages reports
 // absolute directories, which must still find the mutants' packages.
 //
 // It is not parallel: it changes the working directory.
-
-// TestPrepareRelativeRoot runs Prepare over a module whose root is relative,
 func TestPrepareRelativeRoot(t *testing.T) {
 	t.Chdir(filepath.Join("testdata", "prepare"))
 	mod := gomodule.GoModule{Name: prepareMod, Root: ".", CallingDir: "."}
@@ -549,6 +543,7 @@ func TestPrepareRelativeRoot(t *testing.T) {
 	}
 }
 
+// TestARedNullRunNamesItsTestsAndOverridesOtherReasons fails a's null run every
 // time, as a test red with no mutant does. Every mutant of a is then netted for
 // that, including the two += mutants that would otherwise go to the
 // per-mutant path as unsupported sites, where the red test would "kill" them;
@@ -556,8 +551,6 @@ func TestPrepareRelativeRoot(t *testing.T) {
 // names the failing test.
 //
 // It is not parallel: it captures the process-wide log.
-
-// TestARedNullRunNamesItsTestsAndOverridesOtherReasons fails a's null run every
 func TestARedNullRunNamesItsTestsAndOverridesOtherReasons(t *testing.T) {
 	mod := prepareModule(t)
 	in := streamMutants(t, mod)
@@ -598,13 +591,12 @@ func TestARedNullRunNamesItsTestsAndOverridesOtherReasons(t *testing.T) {
 	}
 }
 
+// TestANullRunThatCouldNotStartIsNotARedTest fails b's null run before its
 // binary ran, as a directory outside the module or a failed overlay does:
 // nothing is known about b's tests, so its mutants take the per-mutant path,
 // never a no-verdict reason.
 //
 // It is not parallel: it captures the process-wide log.
-
-// TestANullRunThatCouldNotStartIsNotARedTest fails b's null run before its
 func TestANullRunThatCouldNotStartIsNotARedTest(t *testing.T) {
 	mod := prepareModule(t)
 	in := streamMutants(t, mod)
@@ -639,14 +631,13 @@ func TestANullRunThatCouldNotStartIsNotARedTest(t *testing.T) {
 	}
 }
 
+// TestPrepareTestsReadOutsideTheModule prepares a module whose test reads a
 // file beside the module, not in it, through the path runtime.Caller gives
 // its own source file and through a path relative to its package directory.
 // Both resolve only in the user's checkout, so the schema binary must be
 // built and run there: the null run passes, the mutant switched on fails the
 // test on its assertion, not on a missing file, and nothing is written into
 // the module.
-
-// TestPrepareTestsReadOutsideTheModule prepares a module whose test reads a
 func TestPrepareTestsReadOutsideTheModule(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
@@ -720,10 +711,9 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+// TestPrepareBuildsWithTheRunsTags prepares a package whose every file needs
 // a build tag: the load, the type-check and the build must each be given it,
 // or the package has no files and its mutant is netted.
-
-// TestPrepareBuildsWithTheRunsTags prepares a package whose every file needs
 func TestPrepareBuildsWithTheRunsTags(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -753,6 +743,29 @@ func TestPrepareBuildsWithTheRunsTags(t *testing.T) {
 	}
 	if plan.Build.Binaries["tagged/pkg"] == "" || len(plan.Build.NoTests) != 0 {
 		t.Errorf("binaries %v, without tests %v; want tagged/pkg's test binary", plan.Build.Binaries, plan.Build.NoTests)
+	}
+}
+
+// TestPrepareSlowBuildPlacesEveryMutant builds the twopkgs fixture with each
+// package's build taking far longer than the per-mutant compile allowance,
+// and requires every mutant placed: the per-mutant allowance bounds a
+// mutant's compile, not the one schema build of the whole run.
+func TestPrepareSlowBuildPlacesEveryMutant(t *testing.T) {
+	t.Parallel()
+	mod := twoPkgsModule(t)
+	in := streamMutants(t, mod)
+	const allowance = 20 * time.Millisecond
+	f := &fakeBuilds{realOnNil: true, answer: func(ctx context.Context, pkg string, _ int) error {
+		return slowFor(ctx, pkg, 10*allowance)
+	}}
+	runs := &nullRuns{}
+	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, allowance, 0, runs.run, f.build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAccounting(t, in, plan)
+	if len(plan.Netted) != 0 || len(plan.Placed) != len(in) {
+		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(plan).reasons, len(in))
 	}
 }
 
@@ -788,28 +801,5 @@ func TestPrepareNetsABuildThatTimesOutTwice(t *testing.T) {
 		if c := f.callsOf(pkg); c != 2 {
 			t.Errorf("%s built %d times, want 2", pkg, c)
 		}
-	}
-}
-
-// TestPrepareSlowBuildPlacesEveryMutant builds the twopkgs fixture with each
-// package's build taking far longer than the per-mutant compile allowance,
-// and requires every mutant placed: the per-mutant allowance bounds a
-// mutant's compile, not the one schema build of the whole run.
-func TestPrepareSlowBuildPlacesEveryMutant(t *testing.T) {
-	t.Parallel()
-	mod := twoPkgsModule(t)
-	in := streamMutants(t, mod)
-	const allowance = 20 * time.Millisecond
-	f := &fakeBuilds{realOnNil: true, answer: func(ctx context.Context, pkg string, _ int) error {
-		return slowFor(ctx, pkg, 10*allowance)
-	}}
-	runs := &nullRuns{}
-	plan, err := schemata.PrepareWith(context.Background(), mod, t.TempDir(), "", in, ownPackage, allowance, 0, runs.run, f.build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkAccounting(t, in, plan)
-	if len(plan.Netted) != 0 || len(plan.Placed) != len(in) {
-		t.Errorf("placed %d, netted %d (%v); want all %d placed", len(plan.Placed), len(plan.Netted), byPkg(plan).reasons, len(in))
 	}
 }

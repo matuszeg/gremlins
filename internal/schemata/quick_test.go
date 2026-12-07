@@ -36,6 +36,8 @@ import (
 )
 
 // TestRewritePackageTypeChecksWithTheTags checks a package whose every file
+// needs a build tag: without the tag the type-check sees only the helper file,
+// and a rewrite that does not type-check would be placed.
 func TestRewritePackageTypeChecksWithTheTags(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -82,7 +84,7 @@ func TestPrepareWithoutBuilding(t *testing.T) {
 		return os.WriteFile(bin, nil, 0o600)
 	}
 	var nulls []string
-	nullRun := func(_ *schemata.Build, bin, pkgDir string) error {
+	nullRun := func(_ *schemata.Build, _, pkgDir string) error {
 		nulls = append(nulls, pkgDir)
 
 		return nil

@@ -41,6 +41,8 @@ import (
 )
 
 // TestRewritePackage checks the type-check gate: which sites are placed,
+// which are dropped and why, that placed and dropped together are exactly the
+// input sites, and that the files returned type-check.
 func TestRewritePackage(t *testing.T) {
 	t.Parallel()
 	type want struct {
@@ -172,10 +174,9 @@ func TestRewritePackage(t *testing.T) {
 	}
 }
 
-// type-check (its tests included), and every rewritten file to keep the line
-// count of the original.
-
 // TestBuildAll builds schemata in the module itself: every package that
+// builds has a test binary running the schema, a package that does not build
+// is reported without costing the others theirs, and the module is untouched.
 func TestBuildAll(t *testing.T) {
 	t.Parallel()
 	type pkgCase struct {
@@ -280,6 +281,8 @@ func TestBuildAll(t *testing.T) {
 }
 
 // TestBuildAllReportsMissingTestFiles checks that a package without tests
+// is recorded as having none, with neither an error nor a binary path that
+// does not exist.
 func TestBuildAllReportsMissingTestFiles(t *testing.T) {
 	t.Parallel()
 	modRoot, err := filepath.Abs("testdata/oldgo")
@@ -292,11 +295,10 @@ func TestBuildAllReportsMissingTestFiles(t *testing.T) {
 	}
 }
 
+// TestBuildAllEmbedsOriginalSourcePaths builds a package whose test reads the
 // file runtime.Caller names for a function of the rewritten file, and runs it
 // with no mutant and under a mutant of that file: the file it reads must hold
 // the original source, as it does without schemata, not the rewrite.
-
-// TestBuildAllEmbedsOriginalSourcePaths builds a package whose test reads the
 func TestBuildAllEmbedsOriginalSourcePaths(t *testing.T) {
 	t.Parallel()
 	modRoot := writeModule(t, map[string][]byte{
@@ -331,9 +333,8 @@ func TestBuildAllEmbedsOriginalSourcePaths(t *testing.T) {
 	}
 }
 
-// retry: a timeout already spent fails every package, as timed out.
-
 // TestBuildAllHonoursTimeout checks that the timeout bounds the build and its
+// retry: a timeout already spent fails every package, as timed out.
 func TestBuildAllHonoursTimeout(t *testing.T) {
 	t.Parallel()
 	modRoot, err := filepath.Abs("testdata/twopkgs")
@@ -351,9 +352,8 @@ func TestBuildAllHonoursTimeout(t *testing.T) {
 	}
 }
 
-// still get distinct binaries.
-
 // TestBinaryNamesDoNotCollide checks that import paths that sanitise alike
+// still get distinct binaries.
 func TestBinaryNamesDoNotCollide(t *testing.T) {
 	t.Parallel()
 	names := schemata.BinaryNames([]string{"a/b", "a_b", "a.b", "a/b/c", "a_b_c", "x"})
@@ -372,11 +372,10 @@ func TestBinaryNamesDoNotCollide(t *testing.T) {
 	}
 }
 
+// TestRewritePackageGoVersionFromTheLoadedModule checks the module's go
 // version where Prepare reads it: from pkg.Module, which a NeedModule load
 // fills -- not from the go.mod on disk, which is the fallback for a package
 // loaded without it.
-
-// TestRewritePackageGoVersionFromTheLoadedModule checks the module's go
 func TestRewritePackageGoVersionFromTheLoadedModule(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
@@ -425,12 +424,8 @@ func TestRewritePackageGoVersionFromTheLoadedModule(t *testing.T) {
 	}
 }
 
-// needs a build tag: without the tag the type-check sees only the helper file,
-// and a rewrite that does not type-check would be placed.
-
-// is no type error, is seen and blamed on its site like one.
-
 // TestRewritePackageDropsASiteThatDoesNotParse checks that a parse error, which
+// is no type error, is seen and blamed on its site like one.
 func TestRewritePackageDropsASiteThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

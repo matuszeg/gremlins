@@ -190,9 +190,8 @@ func loadPkgMode(t *testing.T, dir, pattern string, extra packages.LoadMode) *pa
 	return pkgs[0]
 }
 
-// numbers their mutants from 1 across the package.
-
 // pkgSites discovers the default-mutator sites of every file of pkg and
+// numbers their mutants from 1 across the package.
 func pkgSites(pkg *packages.Package) []schemata.Site {
 	var all []schemata.Site
 	next := 0
@@ -210,10 +209,9 @@ func pkgSites(pkg *packages.Package) []schemata.Site {
 	return all
 }
 
+// breakTok returns a rewriter factory that wraps NewRewriter but rewrites
 // every site whose token is tok into a call to an undefined helper, which
 // does not type-check.
-
-// breakTok returns a rewriter factory that wraps NewRewriter but rewrites
 func breakTok(tok token.Token) schemata.RewriterFactory {
 	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
 		rw := schemata.NewRewriter(info, files, prefix, h)
@@ -228,10 +226,9 @@ func breakTok(tok token.Token) schemata.RewriterFactory {
 	}
 }
 
+// unparsableTok returns a rewriter factory that wraps NewRewriter but rewrites
 // every site whose token is tok into text that does not parse: its error is
 // a parse error, not a type error.
-
-// unparsableTok returns a rewriter factory that wraps NewRewriter but rewrites
 func unparsableTok(tok token.Token) schemata.RewriterFactory {
 	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
 		rw := schemata.NewRewriter(info, files, prefix, h)
@@ -246,9 +243,8 @@ func unparsableTok(tok token.Token) schemata.RewriterFactory {
 	}
 }
 
-// every site whose token is tok.
-
 // refuseTok returns a rewriter factory that wraps NewRewriter but refuses
+// every site whose token is tok.
 func refuseTok(tok token.Token) schemata.RewriterFactory {
 	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
 		rw := schemata.NewRewriter(info, files, prefix, h)
@@ -263,12 +259,11 @@ func refuseTok(tok token.Token) schemata.RewriterFactory {
 	}
 }
 
+// blameChild returns a rewriter factory that wraps NewRewriter but rewrites
 // every site whose token is tok into a call whose second argument must be a
 // string. The operand there is an int, and the error is reported at the
 // operand's text: where the site's own text has a nested site, inside that
 // nested site's, though the nested site is not at fault.
-
-// blameChild returns a rewriter factory that wraps NewRewriter but rewrites
 func blameChild(tok token.Token) schemata.RewriterFactory {
 	return func(info *types.Info, files []*ast.File, prefix string, h *schemata.HelperSet) schemata.Rewriter {
 		rw := schemata.NewRewriter(info, files, prefix, h)
@@ -288,10 +283,9 @@ func siteKey(fset *token.FileSet, s schemata.Site) string {
 	return fset.Position(s.Node.Pos()).String() + " " + s.Tok.String()
 }
 
-// which are dropped and why, that placed and dropped together are exactly the
-// input sites, and that the files returned type-check.
-
 // checkOverlay requires the package in dir, with files laid over it, to
+// type-check (its tests included), and every rewritten file to keep the line
+// count of the original.
 func checkOverlay(t *testing.T, dir string, files map[string][]byte) {
 	t.Helper()
 	cfg := &packages.Config{
@@ -356,13 +350,12 @@ func runTestBinary(t *testing.T, bin, dir string, id int) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// symlinkedDir is a fresh directory reached through a symlink, as macOS's
 // TMPDIR is (/var is a link to /private/var). A work directory like that once
 // built every binary from the unmutated source: the go command resolved its
 // working directory and the overlay's unresolved keys matched nothing. Where
 // a symlink cannot be made (Windows without the privilege) it is the
 // directory itself.
-
-// symlinkedDir is a fresh directory reached through a symlink, as macOS's
 func symlinkedDir(t *testing.T) string {
 	t.Helper()
 	target := t.TempDir()
@@ -375,9 +368,6 @@ func symlinkedDir(t *testing.T) string {
 
 	return link
 }
-
-// builds has a test binary running the schema, a package that does not build
-// is reported without costing the others theirs, and the module is untouched.
 
 // snapshot reads every file under dir.
 func snapshot(t *testing.T, dir string) map[string]string {
@@ -399,14 +389,10 @@ func snapshot(t *testing.T, dir string) map[string]string {
 	return files
 }
 
-// is recorded as having none, with neither an error nor a binary path that
-// does not exist.
-
 const prepareMod = "example.com/prepare"
 
-// module root.
-
 // prepareModule is the prepare fixture as the engine sees it, run from the
+// module root.
 func prepareModule(t *testing.T) gomodule.GoModule {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("testdata", "prepare"))
@@ -417,10 +403,9 @@ func prepareModule(t *testing.T) gomodule.GoModule {
 	return gomodule.GoModule{Name: prepareMod, Root: root, CallingDir: "."}
 }
 
+// streamMutants discovers the mutants of every non-test file of mod the way
 // the engine's walk does -- file paths relative to the calling directory,
 // every type the token table maps -- in walk order, all RUNNABLE.
-
-// streamMutants discovers the mutants of every non-test file of mod the way
 func streamMutants(t *testing.T, mod gomodule.GoModule) []mutator.Mutator {
 	t.Helper()
 	var out []mutator.Mutator
@@ -467,9 +452,8 @@ func streamMutants(t *testing.T, mod gomodule.GoModule) []mutator.Mutator {
 	return out
 }
 
-// GREMLINS_MUTANT, and fails with its output.
-
 // realNullRun runs bin in pkgDir the way a worker would, without
+// GREMLINS_MUTANT, and fails with its output.
 func realNullRun(bin, pkgDir string) error {
 	cmd := exec.Command(bin, "-test.count=1")
 	cmd.Dir = pkgDir
@@ -526,10 +510,9 @@ func (n *nullRuns) run(b *schemata.Build, bin, pkgDir string) error {
 
 func ownPackage(pkg string) []string { return []string{pkg} }
 
+// checkAccounting asserts every input mutant is in exactly one of placed and
 // netted, that placed ids are the 1-based stream positions, and that every
 // netted mutant has a reason.
-
-// checkAccounting asserts every input mutant is in exactly one of placed and
 func checkAccounting(t *testing.T, in []mutator.Mutator, plan schemata.Plan) {
 	t.Helper()
 	index := map[mutator.Mutator]int{}
@@ -583,10 +566,9 @@ func byPkg(plan schemata.Plan) planByPkg {
 	return g
 }
 
+// nettedLine is the error line Prepare logs for netted mutant n with its
 // reason's short form: no verdict for a red package, named; the per-mutant
 // path for any other reason.
-
-// nettedLine is the error line Prepare logs for netted mutant n with its
 func nettedLine(n schemata.NetEntry, short string) string {
 	if schemata.NoVerdict(n.Reason) {
 		return fmt.Sprintf("schemata: %s at %s reaches no verdict: the tests of %s it selects fail with no mutant: %s\n",
@@ -596,9 +578,8 @@ func nettedLine(n schemata.NetEntry, short string) string {
 	return fmt.Sprintf("schemata: %s at %s goes through the per-mutant path: %s\n", n.Mutator.Type(), n.Mutator.Position(), short)
 }
 
-// overlay, which writes nothing there: the module is as before shows it.
-
 // checkBuiltInModule requires plan built in the module itself, through the
+// overlay, which writes nothing there: the module is as before shows it.
 func checkBuiltInModule(t *testing.T, mod gomodule.GoModule, before gomodule.Snapshot, plan schemata.Plan) {
 	t.Helper()
 	if changed := before.Changed(gomodule.TakeSnapshot(mod.Root)); len(changed) != 0 {
@@ -610,6 +591,8 @@ func checkBuiltInModule(t *testing.T, mod gomodule.GoModule, before gomodule.Sna
 }
 
 // checkBesideRewrittenFails requires the binary of pkg, b's, to fail in a
+// directory holding b's rewritten source, where the helper file sits beside
+// it: the fixture's original-source check is then not vacuous.
 func checkBesideRewrittenFails(t *testing.T, mod gomodule.GoModule, plan schemata.Plan, pkg string) {
 	t.Helper()
 	dst := t.TempDir()
@@ -645,6 +628,7 @@ func checkPlacedLogged(t *testing.T, out string, plan schemata.Plan) {
 }
 
 // movedMutant reports a different line, package or file than the mutant it
+// wraps.
 type movedMutant struct {
 	mutator.Mutator
 	line int
@@ -671,7 +655,3 @@ func (m movedMutant) Pkg() string {
 
 	return m.Mutator.Pkg()
 }
-
-// moves onto another operator of its own file to the per-mutant path: the
-// engine names mutants by adjusted positions, and placing one at the operator
-// the adjusted position names would switch the wrong operator.
