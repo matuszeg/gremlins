@@ -391,16 +391,17 @@ func typeCheck(ctx context.Context, dir string, overlay map[string][]byte, tags 
 // errorPos converts a "file:line:col" position to a byte offset in the
 // overlay content of file. It returns "" and -1 when it cannot.
 func errorPos(pos string, overlay map[string][]byte) (string, int) {
-	rest, colStr, _ := cutLast(pos, ":")
-	file, lineStr, _ := cutLast(rest, ":")
+	rest, colStr := cutLast(pos, ":")
+	file, lineStr := cutLast(rest, ":")
 	if _, err := strconv.Atoi(lineStr); err != nil {
 		// "file:line" without a column; a Windows file has a colon of its own.
 		file, lineStr, colStr = rest, colStr, "1"
 	}
-	line, err1 := strconv.Atoi(lineStr)
-	col, err2 := strconv.Atoi(colStr)
+	// A number that does not parse reads as 0, which no position has.
+	line, _ := strconv.Atoi(lineStr)
+	col, _ := strconv.Atoi(colStr)
 	content, ok := overlay[file]
-	if err1 != nil || err2 != nil || !ok || line < 1 || col < 1 {
+	if !ok || line < 1 || col < 1 {
 		return "", -1
 	}
 	off := 0
@@ -415,13 +416,11 @@ func errorPos(pos string, overlay map[string][]byte) (string, int) {
 	return file, off + col - 1
 }
 
-func cutLast(s, sep string) (string, string, bool) {
+// cutLast splits s around its last sep; without one, the first part is empty.
+func cutLast(s, sep string) (string, string) {
 	i := strings.LastIndex(s, sep)
-	if i < 0 {
-		return s, "", false
-	}
 
-	return s[:i], s[i+len(sep):], true
+	return s[:max(i, 0)], s[i+len(sep):]
 }
 
 // attribute maps each type error to the innermost placed site whose rendered
