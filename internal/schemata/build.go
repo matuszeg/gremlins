@@ -141,10 +141,14 @@ func buildAll(ctx context.Context, modRoot, workDir, tags string, rewritten map[
 	b := Build{Dir: dir, Src: src, Binaries: map[string]string{}, NoTests: map[string]bool{}}
 	for _, p := range slices.Sorted(maps.Keys(rewritten)) {
 		rels, err := writeFiles(dir, src, rewritten[p])
-		b.Rewritten = append(b.Rewritten, rels...)
 		if err != nil {
+			// Half a package's rewrite would not compile, failing every package
+			// that imports it: the overlay keeps none of it.
 			errs[p] = err
+
+			continue
 		}
+		b.Rewritten = append(b.Rewritten, rels...)
 	}
 	slices.Sort(b.Rewritten)
 	overlay, err := writeOverlay(workDir, dir, src, b.Rewritten)

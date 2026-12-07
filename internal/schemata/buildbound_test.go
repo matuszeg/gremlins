@@ -374,3 +374,22 @@ func TestBuildAllTakesARelativeModuleRoot(t *testing.T) {
 		t.Errorf("Rewritten = %v, errors %v; want [ok/ok.go] and none", b.Rewritten, errs)
 	}
 }
+
+// TestBuildAllLaysNoHalfWrittenPackageOver fails the write of a package's
+// second rewritten file, and requires none of its files in the overlay: half
+// a rewrite would fail the build of every package importing it.
+func TestBuildAllLaysNoHalfWrittenPackageOver(t *testing.T) {
+	t.Parallel()
+	mod := twoPkgsModule(t)
+	rewritten := map[string]map[string][]byte{"twopkgs/bad": {
+		filepath.Join(mod.Root, "bad", "bad.go"):       []byte("package bad\n"),
+		filepath.Join(filepath.Dir(mod.Root), "zz.go"): []byte("package bad\n"), // outside the module
+	}}
+	f := &fakeBuilds{answer: func(context.Context, string, int) error { return nil }}
+
+	b, errs := schemata.BuildAllWith(context.Background(), mod.Root, t.TempDir(), "", rewritten, []string{"twopkgs/ok"}, time.Minute, f.build)
+
+	if errs["twopkgs/bad"] == nil || len(b.Rewritten) != 0 {
+		t.Errorf("Rewritten = %v, error %v; want nothing rewritten and the write's error", b.Rewritten, errs["twopkgs/bad"])
+	}
+}
