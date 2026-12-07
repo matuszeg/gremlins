@@ -22,6 +22,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -516,5 +517,102 @@ func TestMapIsBuiltWithoutACacheDirectory(t *testing.T) {
 	}
 	if tm.Len() != 3 {
 		t.Errorf("want 3 tests mapped, got %d", tm.Len())
+	}
+}
+
+// Tests read testdata as they run, and the build ID covers none of it, so a
+// change there re-maps every test of the package, narrowing included.
+func TestMapCacheReMapsAPackageWhoseTestDataChanged(t *testing.T) {
+	testCases := map[string]struct {
+		change   func(h *cacheHarness)
+		buildIDs string
+	}{
+		"a changed file": {change: func(h *cacheHarness) { h.edit("calc/testdata/in.txt", "2\n") }},
+		"an added file":  {change: func(h *cacheHarness) { h.edit("calc/testdata/deep/new.txt", "3\n") }},
+		"a removed file": {change: func(h *cacheHarness) {
+			if err := os.Remove(filepath.Join(h.pkgRoot, "calc", "testdata", "in.txt")); err != nil {
+				h.t.Fatal(err)
+			}
+		}},
+		"a change beside one the map could narrow on": {
+			change: func(h *cacheHarness) {
+				h.edit("calc/calc.go", calcSourceDoubleGrown)
+				h.edit("calc/testdata/in.txt", "2\n")
+			},
+			buildIDs: changedCalc,
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			h := newCacheHarness(t)
+			h.edit("calc/testdata/in.txt", "1\n")
+			h.buildCalc("TestTestMapHelperProcess", "")
+			h.buildCalc("TestTestMapHelperProcess", "")
+			if got := h.testsRun(); len(got) != 0 {
+				t.Fatalf("want unchanged testdata reused, got %v re-mapped", got)
+			}
+
+			tc.change(h)
+			h.buildCalc("TestTestMapHelperProcess", tc.buildIDs)
+
+			if diff := cmp.Diff(bothCalcTests(), h.testsRun()); diff != "" {
+				t.Errorf("want the whole package re-mapped (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Testdata that cannot be read cannot be compared, so the package is re-mapped
+// and its mapping is not kept for a next run to trust.
+func TestMapCacheReMapsAPackageWhoseTestDataCannotBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	h := newCacheHarness(t)
+	h.buildCalc("TestTestMapHelperProcess", "")
+	// A link to itself is an entry that cannot be read, whoever runs the test.
+	loop := filepath.Join(h.pkgRoot, "calc", "testdata", "loop")
+	if err := os.MkdirAll(filepath.Dir(loop), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+
+	for run := range 2 {
+		h.out.Reset()
+		h.buildCalc("TestTestMapHelperProcess", "")
+		if diff := cmp.Diff(bothCalcTests(), h.testsRun()); diff != "" {
+			t.Errorf("run %d: want the whole package re-mapped (-want +got):\n%s", run, diff)
+		}
+		if want := "cannot read the testdata of example.com/calc, so all its tests will be re-mapped"; !strings.Contains(h.out.String(), want) {
+			t.Errorf("run %d: want %q in the log, got:\n%s", run, want, h.out)
+		}
+	}
+	var entry struct {
+		TestData string `json:"test_data"`
+	}
+	data, err := os.ReadFile(h.cacheFile("example.com/calc"))
+	if err != nil || json.Unmarshal(data, &entry) != nil || entry.TestData != "" {
+		t.Errorf("want the entry from before the testdata broke left as it was, got %s (%v)", data, err)
+	}
+}
+
+// A package without testdata writes no test_data field.
+func TestMapCacheOmitsTestDataItDoesNotHave(t *testing.T) {
+	h := newCacheHarness(t)
+	h.buildCalc("TestTestMapHelperProcess", "")
+	data, err := os.ReadFile(h.cacheFile("example.com/calc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "test_data") {
+		t.Errorf("want no test_data for a package without testdata, got %s", data)
+	}
+
+	h.edit("calc/testdata/in.txt", "1\n")
+	h.buildCalc("TestTestMapHelperProcess", "")
+	if data, _ = os.ReadFile(h.cacheFile("example.com/calc")); !strings.Contains(string(data), `"test_data":"`) {
+		t.Errorf("want the testdata's hash kept, got %s", data)
 	}
 }

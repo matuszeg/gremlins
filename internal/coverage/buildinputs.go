@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,6 +78,9 @@ func (c *Coverage) buildInputsOf(pkg *testPackage) (string, bool) {
 
 // listedDeps is the part of `go list -json` the dependency index reads.
 type listedDeps struct {
+	// Error is set when go list could not load the package, which -e keeps from
+	// failing every other package's listing.
+	Error      *struct{ Err string }
 	ImportPath string
 	Dir        string
 	EmbedFiles []string
@@ -85,9 +89,10 @@ type listedDeps struct {
 
 // listDependencies asks go list once about every package the map runs the
 // tests of, rather than once per package, which cost a process each. An empty
-// index makes every package's inputs unreadable, so each is re-mapped whole.
+// index makes every package's inputs unreadable, so each is re-mapped whole;
+// with -e a package go list cannot load costs only the packages that link it.
 func (c *Coverage) listDependencies() map[string]listedDeps {
-	args := []string{"list", "-deps", "-test", "-json=ImportPath,Dir,EmbedFiles,Deps"}
+	args := []string{"list", "-e", "-deps", "-test", "-json=Error,ImportPath,Dir,EmbedFiles,Deps"}
 	if c.buildTags != "" {
 		args = append(args, "-tags", c.buildTags)
 	}
@@ -115,14 +120,14 @@ func (c *Coverage) listDependencies() map[string]listedDeps {
 func (c *Coverage) dependencies(pkg *testPackage, env goEnvironment) (map[string][]string, bool) {
 	c.depsOnce.Do(func() { c.depsIndex = c.listDependencies() })
 	testMain, ok := c.depsIndex[pkg.importPath+".test"]
-	if !ok {
+	if !ok || testMain.Error != nil {
 		return nil, false
 	}
 
 	deps := map[string][]string{}
 	for _, name := range testMain.Deps {
 		p, ok := c.depsIndex[name]
-		if !ok {
+		if !ok || p.Error != nil {
 			return nil, false
 		}
 		// A synthesised package has no directory.
@@ -167,13 +172,94 @@ func hashDirectory(dir string) (string, bool) {
 }
 
 // hashFileOrAbsent hashes a file, or says it is not there or not readable.
+// The file is streamed, so a large one is never held in memory.
 func hashFileOrAbsent(path string) string {
-	data, err := os.ReadFile(path) //nolint:gosec // G304: a file of the module or one it embeds
+	sum, err := hashFile(path)
 	if err != nil {
 		return "absent"
 	}
 
-	return hashOf(data)
+	return sum
+}
+
+func hashFile(path string) (string, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a file of the module or one it embeds
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// testDataOf hashes dir's testdata tree, which tests read as they run and the
+// build never sees, so the build ID moves for none of it. Every entry is named
+// by its path below testdata and hashed by content; links are followed, a
+// directory reached a second time is marked rather than walked again (which
+// stops cycles), and a link to nothing hashes as absent. No testdata is "".
+// It is not ok when any entry cannot be read.
+func testDataOf(dir string) (string, bool) {
+	root := filepath.Join(dir, "testdata")
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		return "", true
+	}
+	var parts []string
+	if !hashTree(root, ".", map[string]bool{}, &parts) {
+		return "", false
+	}
+
+	return hashOf([]byte(strings.Join(parts, "\x00"))), true
+}
+
+// hashTree appends what path, named rel, holds to parts.
+func hashTree(path, rel string, seen map[string]bool, parts *[]string) bool {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		*parts = append(*parts, rel+"\x00absent")
+
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	switch {
+	case info.Mode().IsRegular():
+		sum, err := hashFile(path)
+		if err != nil {
+			return false
+		}
+		*parts = append(*parts, rel+"\x00file\x00"+sum)
+	case info.IsDir():
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return false
+		}
+		if seen[resolved] {
+			*parts = append(*parts, rel+"\x00seen")
+
+			return true
+		}
+		seen[resolved] = true
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return false
+		}
+		*parts = append(*parts, rel+"\x00dir")
+		for _, e := range entries {
+			if !hashTree(filepath.Join(path, e.Name()), rel+"/"+e.Name(), seen, parts) {
+				return false
+			}
+		}
+	default:
+		// A device, socket or pipe is named, not read: reading a pipe can block.
+		*parts = append(*parts, rel+"\x00"+info.Mode().Type().String())
+	}
+
+	return true
 }
 
 // goEnvironment is where the toolchain and module cache live, and a hash of

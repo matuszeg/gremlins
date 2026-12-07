@@ -35,7 +35,8 @@ const cacheVersion = 4
 
 // cachedPackage is one package's mapping and its test binary's build ID, which
 // covers its source and all its dependencies. Source says what changed when the
-// build ID moved. The import path is stored as well as hashed into the file
+// build ID moved. TestData is the hash of the package's testdata tree, which
+// the build ID does not cover; empty when there is none. The import path is stored as well as hashed into the file
 // name, so a file under the wrong name is a miss.
 type cachedPackage struct {
 	Version    int                `json:"version"`
@@ -43,6 +44,7 @@ type cachedPackage struct {
 	BuildID    string             `json:"build_id"`
 	Source     sourcePrint        `json:"source"`
 	Tests      map[string]Profile `json:"tests"`
+	TestData   string             `json:"test_data,omitempty"`
 }
 
 // cacheKey covers what changes every entry at once: what the mappings were

@@ -194,9 +194,14 @@ func TestBuildInputsOf(t *testing.T) {
 	for name, c := range map[string]*Coverage{
 		"a dependency cannot be read":        coverageFor(listing(filepath.Join(root, "missing")), false),
 		"a dependency is not in the listing": coverageFor(listing(dep, `"example.com/unlisted"`), false),
-		"the package has no test binary":     coverageFor(`{"ImportPath": "example.com/calc"}`, false),
-		"go list prints something else":      coverageFor(listing(dep)+"{", false),
-		"go fails":                           coverageFor(listing(dep), true),
+		"go list could not load a dependency": coverageFor(listing(dep, `"example.com/broken"`)+
+			`{"ImportPath": "example.com/broken", "Dir": `+quote(dep)+`, "Error": {"Err": "no Go files"}}`+"\n", false),
+		"go list could not load the test binary": coverageFor(
+			strings.Replace(listing(dep), `{"ImportPath": "example.com/calc.test", `,
+				`{"ImportPath": "example.com/calc.test", "Error": {"Err": "import cycle not allowed in test"}, `, 1), false),
+		"the package has no test binary": coverageFor(`{"ImportPath": "example.com/calc"}`, false),
+		"go list prints something else":  coverageFor(listing(dep)+"{", false),
+		"go fails":                       coverageFor(listing(dep), true),
 	} {
 		if _, ok := c.buildInputsOf(pkg); ok {
 			t.Errorf("want no inputs when %s", name)
@@ -306,6 +311,24 @@ func TestASymlinkedFileIsHashedThroughTheLink(t *testing.T) {
 	writeFile(t, target, "package calc\n\nvar Rate = 3\n")
 	if after, _ := hashDirectory(dir); !ok || after == before {
 		t.Error("want a dependency's linked file in its directory's hash")
+	}
+}
+
+// The one go list keeps going past a package it cannot load, and says which.
+func TestListDependenciesListsEveryPackageAndItsError(t *testing.T) {
+	var got []string
+	c := &Coverage{mapTargets: []string{"example.com/calc"}, cmdContext: func(_ string, args ...string) *exec.Cmd {
+		got = args
+
+		return exec.Command(os.Args[0], "-test.run=^$") // #nosec G204 G702 - this test binary, which prints nothing
+	}}
+	c.listDependencies()
+	joined := strings.Join(got, " ")
+	if !strings.HasPrefix(joined, "list -e -deps -test ") {
+		t.Errorf("want go list -e, got go %s", joined)
+	}
+	if !strings.Contains(joined, "-json=Error,") {
+		t.Errorf("want each package's error listed, got go %s", joined)
 	}
 }
 

@@ -169,6 +169,10 @@ type mapResult struct {
 func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) mapResult {
 	// Read before compiling, so an edit made meanwhile reads as a change next run.
 	source := c.sourceOf(pkg)
+	testData, testDataOK := testDataOf(pkg.dir)
+	if !testDataOK {
+		log.Errorf("cannot read the testdata of %s, so all its tests will be re-mapped\n", pkg.importPath)
+	}
 	binary, err := c.compileTests(pkg.importPath)
 	if err != nil {
 		log.Errorf("cannot compile the tests of %s, so it will run its whole suite: %v\n", pkg.importPath, err)
@@ -191,6 +195,8 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 	if id != "" && cacheDir != "" {
 		cached, hit = loadCachedPackage(cacheDir, pkg.importPath)
 	}
+	// Tests read testdata as they run, so a change there can reach any of them.
+	hit = hit && testDataOK && cached.TestData == testData
 	if hit && cached.BuildID == id {
 		for name, profile := range c.fromCache(cached.Tests) {
 			tm.profiles[TestID{Pkg: pkg.importPath, Name: name}] = profile
@@ -249,10 +255,11 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 	for name, profile := range mapped {
 		tm.profiles[TestID{Pkg: pkg.importPath, Name: name}] = profile
 	}
-	if id != "" && cacheDir != "" {
+	// Unreadable testdata leaves nothing to compare the next run against.
+	if id != "" && cacheDir != "" && testDataOK {
 		entry := cachedPackage{
 			Version: cacheVersion, ImportPath: pkg.importPath, BuildID: id,
-			Source: source, Tests: c.toCache(mapped),
+			Source: source, Tests: c.toCache(mapped), TestData: testData,
 		}
 		if err := entry.save(cacheDir); err != nil {
 			log.Errorf("cannot write the test map cache for %s: %v\n", pkg.importPath, err)
