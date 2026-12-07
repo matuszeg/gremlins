@@ -352,10 +352,10 @@ func writeOverlay(workDir, dir, src string, rels []string) (string, error) {
 }
 
 // buildTest compiles the test binary of pkg, in the module dir with the
-// overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR. The go command runs in its own
-// process group, and the deadline kills the whole group: killing only the go
-// command would leave its compile and link processes running, competing with
-// whatever runs next.
+// overlay file laid over it, to bin, with goTmp as the go command's GOTMPDIR.
+// The go command runs in its own process group, and the deadline kills the
+// whole group: killing only the go command would leave its compile and link
+// processes running, competing with whatever runs next.
 func buildTest(ctx context.Context, dir, goTmp, overlay, bin, tags, pkg string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("schemata: build %s: %w", pkg, err)

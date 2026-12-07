@@ -61,20 +61,18 @@ type Plan struct {
 	Netted []NetEntry
 }
 
-// NullRunFunc runs the test binary bin of build b once, with no mutant
-// selected, for the package whose directory in the original module is pkgDir.
-// It runs the binary where a worker would, in that directory, with the
-// overlay a worker's run gets: Prepare itself writes nothing into the module.
-// b is the build bin belongs to, for the overlay a test running the go command needs to see the
-// source the binary was built from.
+// NullRunFunc runs test binary bin of build b once with no mutant selected,
+// in pkgDir, the package's directory in the module, as a worker would run it.
+// b gives the overlay that a test running the go command needs to see the
+// source bin was built from.
 type NullRunFunc func(b *Build, bin, pkgDir string) error
 
 // nullFailed prefixes the reason of a mutant netted by a failing null run.
 const nullFailed = "null-mutant run failed: "
 
-// ErrNoNullRun marks a NullRunFunc error from before the binary ran: no
-// directory to run it in, no overlay. It says nothing about the tests, so the package's
-// mutants take the per-mutant path rather than being read as having red tests.
+// ErrNoNullRun marks a NullRunFunc error from before the binary ran, such as
+// no overlay. It says nothing about the tests, so the package's mutants take
+// the per-mutant path instead of being read as having red tests.
 var ErrNoNullRun = errors.New("no null run")
 
 // NoVerdict reports whether reason nets a mutant because a package it selects
@@ -95,19 +93,19 @@ func NoVerdict(reason string) bool {
 // is the per-mutant compile allowance, which bounds one mutant's compile,
 // not this one build of every package. One with no test files has none,
 // and is no failure: its run passes without reach. Each binary then runs
-// once without a mutant selected through nullRun,
-// given the package's directory in mod, where it runs as a worker's run does
-// -- and once more if that fails.
+// once through nullRun, in its package's directory, with no mutant selected,
+// and once more if that fails.
 //
 // A mutant is netted when it maps to no operator in the loaded source, when
 // the rewrite drops its site, when testPkgs names no package for its package,
 // when its package's rewritten files cannot be written, or when the build or
-// the second null run of a package testPkgs names for it fails. A netted mutant has a reason and an error log line carrying the
-// reason's first line, cut to 200 bytes; a reason the line cuts is logged
-// whole once per package. Every mutant of runnable ends in exactly one of
-// Placed and Netted. Prepare writes nothing outside workDir, which the caller
-// removes. A relative mod.Root is taken from the working directory. The error
-// is the context's, when it ends first.
+// the second null run of a package testPkgs names for it fails. A netted
+// mutant has a reason and an error log line carrying the reason's first line,
+// cut to 200 bytes; a reason the line cuts is logged whole once per package.
+// Every mutant of runnable ends in exactly one of Placed and Netted. Prepare
+// writes nothing outside workDir, which the caller removes. A relative
+// mod.Root is taken from the working directory. The error is the context's,
+// when it ends first.
 func Prepare(ctx context.Context, mod gomodule.GoModule, workDir, tags string, runnable []mutator.Mutator,
 	testPkgs func(pkg string) []string, allowance, buildTimeout time.Duration, nullRun NullRunFunc,
 ) (Plan, error) {
@@ -442,9 +440,9 @@ func (p *preparer) netUnselected(need map[string][]string) {
 // package, and then no binary compiles its mutants in.
 //
 // A red package (one whose tests failed with no mutant) wins over every other
-// reason, an earlier one included: the per-mutant path that other reasons lead
-// to would run the red test too, and "kill" the mutant with it. Otherwise the first failed package's reason nets a mutant
-// that has none yet.
+// reason, an earlier one included: the per-mutant path that other reasons
+// lead to would run the red test too, and "kill" the mutant with it.
+// Otherwise the first failed package's reason nets a mutant that has none yet.
 func (p *preparer) netFailed(need map[string][]string, failed map[string]string, red map[string]bool) {
 	for i := range p.muts {
 		own := p.pkgOf[i]
