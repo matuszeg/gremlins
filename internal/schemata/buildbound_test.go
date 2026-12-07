@@ -356,3 +356,21 @@ func TestBuildTimeout(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildAllTakesARelativeModuleRoot passes the module root relative to the
+// working directory, as BuildAll's doc allows, and requires the rewritten
+// files, keyed by absolute path, written and laid over the module.
+func TestBuildAllTakesARelativeModuleRoot(t *testing.T) {
+	mod := twoPkgsModule(t)
+	t.Chdir(filepath.Dir(mod.Root))
+	const pkg = "twopkgs/ok"
+	file := filepath.Join(mod.Root, "ok", "ok.go")
+	rewritten := map[string]map[string][]byte{pkg: {file: []byte("package ok\n")}}
+	f := &fakeBuilds{answer: func(context.Context, string, int) error { return nil }}
+
+	b, errs := schemata.BuildAllWith(context.Background(), filepath.Base(mod.Root), t.TempDir(), "", rewritten, []string{pkg}, time.Minute, f.build)
+
+	if len(errs) != 0 || len(b.Rewritten) != 1 || b.Rewritten[0] != filepath.Join("ok", "ok.go") {
+		t.Errorf("Rewritten = %v, errors %v; want [ok/ok.go] and none", b.Rewritten, errs)
+	}
+}
