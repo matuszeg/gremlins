@@ -1,5 +1,3 @@
-//go:build unix
-
 /*
  * Copyright 2026 The Gremlins Authors
  *
@@ -16,12 +14,30 @@
  *    limitations under the License.
  */
 
-package engine
+// Package schemata rewrites Go source so that every mutant is compiled into
+// one binary behind a runtime switch (mutant schemata).
+package schemata
 
-import "syscall"
+import (
+	"errors"
+	"go/ast"
+	"go/token"
 
-// processAlive reports whether a process with this ID exists. A killed orphan
-// is reaped by init, so it does not linger as a zombie for long.
-func processAlive(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
+	"github.com/go-gremlins/gremlins/internal/mutator"
+)
+
+// ErrUnsupported reports a mutation site the schemata rewrite cannot handle.
+var ErrUnsupported = errors.New("schemata: unsupported site")
+
+// Mutant is one mutation at a Site, identified by a binary-wide ID.
+type Mutant struct {
+	ID   int
+	Type mutator.Type
+}
+
+// Site is an AST node with the mutants that apply to it.
+type Site struct {
+	Node ast.Node
+	Tok  token.Token
+	Muts []Mutant
 }
