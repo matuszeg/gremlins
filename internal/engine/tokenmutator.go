@@ -24,6 +24,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/go-gremlins/gremlins/internal/mutator"
@@ -42,6 +43,7 @@ import (
 type TokenMutator struct {
 	pkg        string
 	id         string
+	function   string
 	fs         *token.FileSet
 	file       *ast.File
 	tokenNode  *NodeToken
@@ -52,6 +54,8 @@ type TokenMutator struct {
 	origSnippet    []byte
 	mutatedSnippet []byte
 	testsRun       []string
+	coverageReason string
+	retried        bool
 }
 
 // NewTokenMutant initialises a TokenMutator.
@@ -72,6 +76,16 @@ func (m *TokenMutator) ID() string {
 // SetID sets the mutant's stable ID.
 func (m *TokenMutator) SetID(id string) {
 	m.id = id
+}
+
+// Function returns the declaration that holds the mutant.
+func (m *TokenMutator) Function() string {
+	return m.function
+}
+
+// SetFunction sets the declaration that holds the mutant.
+func (m *TokenMutator) SetFunction(name string) {
+	m.function = name
 }
 
 // Type returns the mutator.Type of the mutant.Mutator.
@@ -136,9 +150,12 @@ func (m *TokenMutator) Apply(dir string) (string, error) {
 		return "", err
 	}
 	m.origSnippet = extractSnippet(orig, m.Position().Line, 3)
+	// From the source with the token swapped, not from the printed payload: the
+	// printer realigns comments and reindents, which would show lines the
+	// mutant never touched.
+	m.mutatedSnippet = extractSnippet(m.swappedSource(orig), m.Position().Line, 3)
 
 	payload := m.mutatedFile()
-	m.mutatedSnippet = extractSnippet(payload, m.Position().Line, 3)
 
 	mutated := filepath.Join(dir, filepath.Base(filename))
 	if err := os.WriteFile(mutated, payload, 0o600); err != nil {
@@ -146,6 +163,14 @@ func (m *TokenMutator) Apply(dir string) (string, error) {
 	}
 
 	return writeOverlay(dir, map[string]string{filename: mutated})
+}
+
+// swappedSource is src with the mutant's token replaced in place.
+func (m *TokenMutator) swappedSource(src []byte) []byte {
+	start, end := m.Position().Offset, m.EndPosition().Offset
+	mutated := tokenMutations[m.Type()][m.tokenNode.Tok()].String()
+
+	return slices.Concat(src[:start], []byte(mutated), src[end:])
 }
 
 // mutatedFile prints the file with the token mutated, and puts the token back.
@@ -229,6 +254,26 @@ func (m *TokenMutator) TestsRun() []string {
 // SetTestsRun records the tests run against the TokenMutator.
 func (m *TokenMutator) SetTestsRun(tests []string) {
 	m.testsRun = tests
+}
+
+// Retried reports whether the TokenMutator's status comes from a second run.
+func (m *TokenMutator) Retried() bool {
+	return m.retried
+}
+
+// SetRetried records whether the TokenMutator's status comes from a second run.
+func (m *TokenMutator) SetRetried(retried bool) {
+	m.retried = retried
+}
+
+// CoverageReason says why the TokenMutator can't be covered, if it can't.
+func (m *TokenMutator) CoverageReason() string {
+	return m.coverageReason
+}
+
+// SetCoverageReason records why the TokenMutator can't be covered.
+func (m *TokenMutator) SetCoverageReason(reason string) {
+	m.coverageReason = reason
 }
 
 // MutatedSnippet returns the mutated code snippet around the mutation point.

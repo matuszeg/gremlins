@@ -164,6 +164,10 @@ func (fakeMutant) ID() string {
 	panic("not used in test")
 }
 
+func (fakeMutant) Function() string {
+	panic("not used in test")
+}
+
 func (fakeMutant) Type() mutator.Type {
 	panic("not used in test")
 }
@@ -221,6 +225,16 @@ func (fakeMutant) TestsRun() []string {
 }
 
 func (fakeMutant) SetTestsRun([]string) {}
+
+func (fakeMutant) Retried() bool {
+	return false
+}
+
+func (fakeMutant) SetRetried(bool) {}
+
+func (fakeMutant) CoverageReason() string {
+	return ""
+}
 
 func TestPoolOfOneInIntegrationMode(t *testing.T) {
 	configuration.Set(configuration.UnleashWorkersKey, 1)

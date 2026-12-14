@@ -17,20 +17,31 @@
 // Package internal provides data structures for the Gremlins JSON output format.
 package internal
 
+// SchemaVersion is the version of the JSON report. It changes only when a
+// field is removed or changes meaning; added fields keep it.
+const SchemaVersion = 1
+
 // OutputResult is the data structure for the Gremlins file output format.
 type OutputResult struct {
-	GoModule          string       `json:"go_module"`
-	Files             []OutputFile `json:"files"`
-	TestEfficacy      float64      `json:"test_efficacy"`
-	MutationsCoverage float64      `json:"mutations_coverage"`
-	MutantsTotal      int          `json:"mutants_total"`
-	MutantsKilled     int          `json:"mutants_killed"`
-	MutantsLived      int          `json:"mutants_lived"`
-	MutantsNotViable  int          `json:"mutants_not_viable"`
-	MutantsNotCovered int          `json:"mutants_not_covered"`
-	ElapsedTime       float64      `json:"elapsed_time"`
-	MutatorStatistics MutatorType  `json:"mutator_statistics"`
-	BaselineVerified  bool         `json:"baseline_verified"`
+	SchemaVersion      int          `json:"schema_version"`
+	GoModule           string       `json:"go_module"`
+	Files              []OutputFile `json:"files"`
+	TestEfficacy       float64      `json:"test_efficacy"`
+	MutationsCoverage  float64      `json:"mutations_coverage"`
+	MutantsTotal       int          `json:"mutants_total"`
+	MutantsKilled      int          `json:"mutants_killed"`
+	MutantsLived       int          `json:"mutants_lived"`
+	MutantsNotViable   int          `json:"mutants_not_viable"`
+	MutantsNotCovered  int          `json:"mutants_not_covered"`
+	MutantsTimedOut    int          `json:"mutants_timed_out"`
+	MutantsRunTimedOut int          `json:"mutants_run_timed_out"`
+	MutantsErrored     int          `json:"mutants_errored"`
+	MutantsFlaky       int          `json:"mutants_flaky"`
+	MutantsSkipped     int          `json:"mutants_skipped"`
+	MutantsRunnable    int          `json:"mutants_runnable"`
+	ElapsedTime        float64      `json:"elapsed_time"`
+	MutatorStatistics  MutatorType  `json:"mutator_statistics"`
+	BaselineVerified   bool         `json:"baseline_verified"`
 }
 
 // OutputFile represents a single file in the OutputResult data structure.
@@ -41,13 +52,25 @@ type OutputFile struct {
 
 // Mutation represents a single mutation in the OutputResult data structure.
 type Mutation struct {
-	ID        string `json:"id,omitempty"`
-	Type      string `json:"type"`
-	Status    string `json:"status"`
-	Line      int    `json:"line"`
-	Column    int    `json:"column"`
-	EndLine   int    `json:"end_line"`
-	EndColumn int    `json:"end_column"`
+	ID       string `json:"id,omitempty"`
+	Package  string `json:"package,omitempty"`
+	Function string `json:"function,omitempty"`
+	Type     string `json:"type"`
+	Status   string `json:"status"`
+	// Original and Mutated are the lines the mutant rewrites, set once it ran.
+	Original  string   `json:"original,omitempty"`
+	Mutated   string   `json:"mutated,omitempty"`
+	TestsRun  []string `json:"tests_run,omitempty"`
+	Line      int      `json:"line"`
+	Column    int      `json:"column"`
+	EndLine   int      `json:"end_line"`
+	EndColumn int      `json:"end_column"`
+	// Retried marks a status that comes from a second run, after the first TIMED OUT.
+	Retried bool `json:"retried,omitempty"`
+
+	// CoverageReason says why the profile can't show a NOT COVERED mutant as run,
+	// and whether a test or a code change fixes it.
+	CoverageReason string `json:"coverage_reason,omitempty"`
 }
 
 // MutatorType contains the list of all supported mutator types.
