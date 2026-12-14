@@ -55,8 +55,10 @@ func TestSchemaFakeBinary(_ *testing.T) {
 	if mode == "" {
 		return
 	}
-	// Only the mutant the executors below run, id 7, is reached.
-	if strings.HasSuffix(mode, "-reach") && os.Getenv("GREMLINS_MUTANT") == "7" {
+	// Only the mutant the executors below run, id 7, is reached, and only
+	// with the build's overlay when the test asks for it.
+	overlayOK := os.Getenv("GREMLINS_FAKE_OVERLAY") == "" || strings.Contains(os.Getenv("GOFLAGS"), "overlay.json")
+	if strings.HasSuffix(mode, "-reach") && os.Getenv("GREMLINS_MUTANT") == "7" && overlayOK {
 		_ = os.WriteFile(os.Getenv("GREMLINS_REACHED"), nil, 0o600) //nolint:gosec // G703: the reach file the test named
 	}
 	switch strings.TrimSuffix(mode, "-reach") {
@@ -68,6 +70,16 @@ func TestSchemaFakeBinary(_ *testing.T) {
 	case "timeout":
 		_, _ = fmt.Fprintln(os.Stdout, "panic: test timed out after 1s")
 		os.Exit(2)
+	case "orphan":
+		// Leaves a child holding the output open, and passes.
+		child := exec.Command(os.Args[0], "-test.run=^TestSchemaFakeBinary$") //nolint:gosec // the test binary itself
+		child.Env = append(os.Environ(), schemaFakeEnv+"=sleep")
+		child.Stdout = os.Stdout
+		_ = child.Start()
+		os.Exit(0)
+	case "sleep":
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	case "signal":
 		p, _ := os.FindProcess(os.Getpid())
 		_ = p.Kill()
@@ -158,13 +170,14 @@ func TestSchemaRunVerdicts(t *testing.T) {
 		want      mutator.Status
 		noVerdict bool
 	}{
-		"a pass that reached the site lived":            {mode: "pass-reach", want: mutator.Lived},
-		"a pass that never reached the site":            {mode: "pass", want: mutator.NotCovered},
-		"a failure that reached the site killed":        {mode: "fail-reach", want: mutator.Killed},
-		"a failure without reach is a broken test":      {mode: "fail", want: mutator.Errored},
-		"the binary's own timeout is RUN TIMED OUT":     {mode: "timeout-reach", want: mutator.RunTimedOut},
-		"an exit code no test gives is still a kill":    {mode: "other-reach", want: mutator.Killed},
-		"a binary ended by a signal reached no verdict": {mode: "signal", want: mutator.Errored, noVerdict: true},
+		"a pass that reached the site lived":              {mode: "pass-reach", want: mutator.Lived},
+		"a pass that never reached the site":              {mode: "pass", want: mutator.NotCovered},
+		"a failure that reached the site killed":          {mode: "fail-reach", want: mutator.Killed},
+		"a failure without reach is a broken test":        {mode: "fail", want: mutator.Errored},
+		"the binary's own timeout is RUN TIMED OUT":       {mode: "timeout-reach", want: mutator.RunTimedOut},
+		"an exit code no test gives is still a kill":      {mode: "other-reach", want: mutator.Killed},
+		"a binary ended by a signal reached no verdict":   {mode: "signal", want: mutator.Errored, noVerdict: true},
+		"a pass whose child holds the output still lived": {mode: "orphan-reach", want: mutator.Lived},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -180,6 +193,25 @@ func TestSchemaRunVerdicts(t *testing.T) {
 				t.Errorf("got %s (no verdict %v), want %s (no verdict %v)", got.status, got.noVerdict, tc.want, tc.noVerdict)
 			}
 		})
+	}
+}
+
+func TestSchemaRunOfABinaryThatCannotStartHasNoVerdict(t *testing.T) {
+	setFake(t, "pass-reach")
+	s, _ := newTestSchemaExecutor(t, &fakeSchemaBinary{})
+	missing := filepath.Join(t.TempDir(), "missing")
+	got := s.runOne(filepath.Join(t.TempDir(), "reached"), "", nil, binaryRun{pkg: "example.com/a", bin: "a.test", dir: missing})
+	if got.status != mutator.Errored || !got.noVerdict {
+		t.Errorf("got %s (no verdict %v), want ERRORED with no verdict", got.status, got.noVerdict)
+	}
+}
+
+func TestPackageTimeout(t *testing.T) {
+	m := &mutantExecutor{testExecutionTime: time.Minute, pkgTimeouts: map[string]time.Duration{"a": time.Second, "none": 0}}
+	for pkg, want := range map[string]time.Duration{"a": time.Second, "none": time.Minute, "unknown": time.Minute} {
+		if got := m.packageTimeout(pkg); got != want {
+			t.Errorf("%s: got %s, want %s", pkg, got, want)
+		}
 	}
 }
 
@@ -292,10 +324,23 @@ func TestCombineRuns(t *testing.T) {
 	}
 }
 
+// deadlineProgress records the deadlines of the test runs it is told of.
+type deadlineProgress struct {
+	noProgress
+	deadlines []time.Duration
+}
+
+func (p *deadlineProgress) TestStarted(_ mutator.Mutator, deadline time.Duration) {
+	p.deadlines = append(p.deadlines, deadline)
+}
+
 func TestSchemaExecutorJudgesThePlacedMutant(t *testing.T) {
 	setFake(t, "fail-reach")
+	t.Setenv("GREMLINS_FAKE_OVERLAY", "1")
 	fake := &fakeSchemaBinary{}
 	s, outCh := newTestSchemaExecutor(t, fake)
+	progress := &deadlineProgress{}
+	s.legacy.progress = progress
 	// A selected package without tests has no run.
 	s.legacy.dependents = dependentsFunc(func(string) []string { return []string{"example.com/empty"} })
 	s.legacy.confirmKills = 1
@@ -307,6 +352,11 @@ func TestSchemaExecutorJudgesThePlacedMutant(t *testing.T) {
 	// The run and the one --confirm-kills adds, both of the one binary.
 	if len(fake.args) != 2 || fake.args[0][0] != "a.test" || fake.args[1][0] != "a.test" {
 		t.Errorf("runs %q, want a.test twice", fake.args)
+	}
+	// Each run may take its package's timeout and the backstop's grace.
+	want := 3*time.Second + schemaBackstopGrace
+	if !slices.Equal(progress.deadlines, []time.Duration{want, want}) {
+		t.Errorf("deadlines %v, want %s twice", progress.deadlines, want)
 	}
 	if want := filepath.Join(s.root, s.legacy.module.CallingDir); s.legacy.mutant.Workdir() != want {
 		t.Errorf("workdir %s, want %s", s.legacy.mutant.Workdir(), want)
@@ -457,6 +507,23 @@ func TestSchemaNullRun(t *testing.T) {
 		want := []string{"a.test", "-test.count=1", "-test.timeout", "2s", "-test.failfast", "-test.paniconexit0", "-test.run", "^(TestA)$"}
 		if !slices.Equal(fake.args[0], want) {
 			t.Errorf("args %q, want %q", fake.args[0], want)
+		}
+	})
+	t.Run("a package whose mutants run its whole suite", func(t *testing.T) {
+		setFake(t, "pass")
+		fake := &fakeSchemaBinary{}
+		whole := schemaTargets{dirs: map[string]string{dir: "example.com/a"}, tests: map[string][]string{}}
+		if err := newDealer(fake).schemaNullRun(t.Context(), "/r", t.TempDir(), &overlayCache{}, whole)(build, "a.test", dir); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(fake.args[0], "-test.run") {
+			t.Errorf("args %q select tests", fake.args[0])
+		}
+	})
+	t.Run("a pass whose child holds the output is no error", func(t *testing.T) {
+		setFake(t, "orphan")
+		if err := newDealer(&fakeSchemaBinary{}).schemaNullRun(t.Context(), "/r", t.TempDir(), &overlayCache{}, targets)(build, "a.test", dir); err != nil {
+			t.Error(err)
 		}
 	})
 	t.Run("a failure says what failed", func(t *testing.T) {

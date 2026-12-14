@@ -17,12 +17,14 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -156,14 +158,11 @@ type runResult struct {
 // is ERRORED; then the mutant LIVED if any run reached its site, and is NOT
 // COVERED if none did, or if there were no runs.
 func combineRuns(results []runResult) mutator.Status {
-	best, bestRank := mutator.NotCovered, 0
-	for _, r := range results {
-		if rank := r.rank(); rank > bestRank {
-			best, bestRank = r.status, rank
-		}
+	if len(results) == 0 {
+		return mutator.NotCovered
 	}
 
-	return best
+	return slices.MaxFunc(results, func(a, b runResult) int { return cmp.Compare(a.rank(), b.rank()) }).status
 }
 
 // rank orders run results for combineRuns, higher first.

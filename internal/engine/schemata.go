@@ -40,7 +40,7 @@ import (
 // schemaBackstopGrace is how far past -test.timeout a schema binary's run is
 // killed. The binary is already built, so only its run needs bounding; the
 // grace lets the binary's own timeout fire first and say so.
-const schemaBackstopGrace = 5 * time.Second
+const schemaBackstopGrace = 5 * time.Second //nomutant:arithmetic-base a constant declaration has no coverage block to run
 
 // PrepareFunc has the signature of schemata.Prepare.
 type PrepareFunc func(ctx context.Context, mod gomodule.GoModule, workDir, tags string, runnable []mutator.Mutator,
