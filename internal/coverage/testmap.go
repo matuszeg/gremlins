@@ -49,7 +49,9 @@ func (t TestID) String() string {
 // blocks to tests, so it is built by running each test on its own.
 type TestMap struct {
 	profiles map[TestID]Profile
-	mapped   map[string]struct{}
+	// times is how long each test's mapping run took, where known.
+	times  map[TestID]time.Duration
+	mapped map[string]struct{}
 }
 
 // Len returns the number of tests in the map.
@@ -78,6 +80,29 @@ func (t *TestMap) TestsFor(pos token.Position) []TestID {
 	})
 
 	return found
+}
+
+// RunTime is how long the named tests of pkg took in their mapping runs, added
+// up. A name pkg has no test of adds nothing. It is false when pkg was not
+// mapped or one of its tests has no time, such as one from an older cache.
+func (t *TestMap) RunTime(pkg string, names []string) (time.Duration, bool) {
+	if !t.Mapped(pkg) {
+		return 0, false
+	}
+	var total time.Duration
+	for _, name := range names {
+		id := TestID{Pkg: pkg, Name: name}
+		if _, ok := t.profiles[id]; !ok {
+			continue
+		}
+		d, ok := t.times[id]
+		if !ok {
+			return 0, false
+		}
+		total += d
+	}
+
+	return total, true
 }
 
 // Union returns a Profile holding every block any test executed, including
@@ -128,6 +153,7 @@ func (c *Coverage) BuildTestMap() (*TestMap, error) {
 
 	tm := &TestMap{
 		profiles: make(map[TestID]Profile),
+		times:    make(map[TestID]time.Duration),
 		mapped:   make(map[string]struct{}),
 	}
 
@@ -201,6 +227,7 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 		for name, profile := range c.fromCache(cached.Tests) {
 			tm.profiles[TestID{Pkg: pkg.importPath, Name: name}] = profile
 		}
+		tm.addTimes(pkg.importPath, cached.Times)
 
 		return mapResult{tests: len(cached.Tests), reused: len(cached.Tests), mapped: true}
 	}
@@ -225,11 +252,15 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 
 	complete, reused := true, 0
 	mapped := make(map[string]Profile, len(names))
+	times := make(map[string]time.Duration, len(names))
 	results := c.runTests(pkg, toRun)
 	// Read in the listed order, not the order the runs finished in.
 	for _, name := range names {
 		if profile, ok := kept[name]; ok {
 			mapped[name] = profile
+			if d, ok := cached.Times[name]; ok {
+				times[name] = d
+			}
 			reused++
 
 			continue
@@ -247,6 +278,7 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 			continue
 		}
 		mapped[name] = r.profile
+		times[name] = r.elapsed
 	}
 	// Selecting from half a package would skip the other half.
 	if !complete {
@@ -255,10 +287,11 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 	for name, profile := range mapped {
 		tm.profiles[TestID{Pkg: pkg.importPath, Name: name}] = profile
 	}
+	tm.addTimes(pkg.importPath, times)
 	if id != "" && cacheDir != "" && testDataOK {
 		entry := cachedPackage{
 			Version: cacheVersion, ImportPath: pkg.importPath, BuildID: id,
-			Source: source, Tests: c.toCache(mapped), TestData: testData,
+			Source: source, Tests: c.toCache(mapped), TestData: testData, Times: times,
 		}
 		if err := entry.save(cacheDir); err != nil {
 			log.Errorf("cannot write the test map cache for %s: %v\n", pkg.importPath, err)
@@ -266,6 +299,12 @@ func (c *Coverage) mapPackage(pkg *testPackage, tm *TestMap, cacheDir string) ma
 	}
 
 	return mapResult{tests: len(names), reused: reused, mapped: true}
+}
+
+func (t *TestMap) addTimes(pkg string, times map[string]time.Duration) {
+	for name, d := range times {
+		t.times[TestID{Pkg: pkg, Name: name}] = d
+	}
 }
 
 // sourceOf is the package's source print, empty when it cannot be read or a
@@ -303,13 +342,12 @@ func (c *Coverage) reusableFrom(cached cachedPackage, now sourcePrint) map[strin
 type testRun struct {
 	profile Profile
 	err     error
+	elapsed time.Duration
 	skipped bool
 }
 
 func (c *Coverage) runTest(pkg *testPackage, name string) testRun {
-	profile, skipped, err := c.profileForTest(pkg, name)
-
-	return testRun{profile: profile, err: err, skipped: skipped}
+	return c.profileForTest(pkg, name)
 }
 
 // runTests runs the named tests, at most mapWorkers at a time, each in its own
@@ -448,15 +486,16 @@ func parseTestNames(out string) []string {
 	return names
 }
 
-// profileForTest runs one test and records what it executed, and whether it
-// reported a skip. Only beside other tests is it run with -test.v, which a skip
-// report needs, so one worker runs the command it always ran.
-func (c *Coverage) profileForTest(pkg *testPackage, name string) (Profile, bool, error) {
+// profileForTest runs one test and records what it executed, how long its
+// binary ran, and whether it reported a skip. Only beside other tests is it run
+// with -test.v, which a skip report needs, so one worker runs the command it
+// always ran.
+func (c *Coverage) profileForTest(pkg *testPackage, name string) testRun {
 	// Each run gets a fresh directory under the absolute work dir: tests run at
 	// once, and one that writes no profile must find none.
 	dir, err := os.MkdirTemp(c.mapDir, "testmap-")
 	if err != nil {
-		return nil, false, err
+		return testRun{err: err}
 	}
 	defer func() {
 		_ = os.RemoveAll(dir)
@@ -476,15 +515,17 @@ func (c *Coverage) profileForTest(pkg *testPackage, name string) (Profile, bool,
 	cmd := c.cmdContext(pkg.binary, args...)
 	cmd.Dir = pkg.dir
 
+	start := time.Now()
 	out, err := cmd.CombinedOutput()
+	elapsed := time.Since(start)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w\n%s", err, out)
+		return testRun{err: fmt.Errorf("%w\n%s", err, out)}
 	}
 	skipped := bytes.Contains(out, []byte("--- SKIP: "))
 
 	f, err := os.Open(file) //nolint:gosec // G304: the path is Gremlins' own working directory
 	if err != nil {
-		return nil, false, err
+		return testRun{err: err}
 	}
 	defer func(f *os.File) {
 		_ = f.Close()
@@ -492,7 +533,7 @@ func (c *Coverage) profileForTest(pkg *testPackage, name string) (Profile, bool,
 
 	profile, err := c.parse(f)
 
-	return profile, skipped, err
+	return testRun{profile: profile, err: err, elapsed: elapsed, skipped: skipped}
 }
 
 // testMapCoverPkg is the coverage scope a package's tests are mapped under: the
