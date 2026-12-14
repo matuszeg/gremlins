@@ -43,6 +43,30 @@ import (
 	"github.com/go-gremlins/gremlins/internal/schemata"
 )
 
+// TestQueuePopReturnsAWaitingMutantWhileTheWalkGoesOn comes first in the
+// package's tests: a pop that hangs would hang every later test that runs
+// the engine, and this one bounds its wait.
+func TestQueuePopReturnsAWaitingMutantWhileTheWalkGoesOn(t *testing.T) {
+	q := &mutantQueue{cond: sync.NewCond(&sync.Mutex{})}
+	q.push(schemaTestMutant(t))
+	got := make(chan bool, 1)
+	go func() {
+		_, more := q.pop()
+		got <- more
+	}()
+	// Bounded, so that a pop that waits for the walk to end fails here
+	// instead of hanging the test.
+	select {
+	case more := <-got:
+		if !more {
+			t.Error("pop reported the queue closed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pop waited for the walk to end with a mutant ready")
+	}
+	q.close()
+}
+
 // schemaFakeEnv tells the test binary, run as a fake schema binary, what to
 // do: see TestSchemaFakeBinary.
 const schemaFakeEnv = "GREMLINS_SCHEMA_FAKE"
@@ -759,25 +783,4 @@ func TestExecuteTestsUnderSchemataStopsWaitingWhenTheRunEnds(t *testing.T) {
 	if res := mu.executeTests(ctx); len(res.Mutants) != 0 || d.built != nil {
 		t.Errorf("judged %d and built %d mutants of an interrupted run", len(res.Mutants), len(d.built))
 	}
-}
-
-func TestQueuePopReturnsAWaitingMutantWhileTheWalkGoesOn(t *testing.T) {
-	q := &mutantQueue{cond: sync.NewCond(&sync.Mutex{})}
-	q.push(schemaTestMutant(t))
-	got := make(chan bool, 1)
-	go func() {
-		_, more := q.pop()
-		got <- more
-	}()
-	// Bounded, so that a pop that waits for the walk to end fails here
-	// instead of hanging the test.
-	select {
-	case more := <-got:
-		if !more {
-			t.Error("pop reported the queue closed")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("pop waited for the walk to end with a mutant ready")
-	}
-	q.close()
 }

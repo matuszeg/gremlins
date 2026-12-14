@@ -7,3 +7,6 @@ unleash:
     efficacy: 90
     mutant-coverage: 95
   test-selection: true
+  # One test build for every mutant: without it the whole-tree self-check
+  # outgrew its 20 minutes.
+  schemata: true
