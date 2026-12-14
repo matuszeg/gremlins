@@ -120,9 +120,6 @@ func (m *MutantExecutorDealer) schemaExecutors(ctx context.Context, all []mutato
 		return m.NewExecutor
 	}
 
-	if m.cache != nil {
-		log.Infoln("schemata: the verdict cache serves only the mutants that go through go test")
-	}
 	ids := make(map[mutator.Mutator]int, len(plan.Placed))
 	for _, p := range plan.Placed {
 		ids[p.Mutator] = p.ID

@@ -58,7 +58,10 @@ func TestSchemaFakeBinary(_ *testing.T) {
 	// Only the mutant the executors below run, id 7, is reached, and only
 	// with the build's overlay when the test asks for it.
 	overlayOK := os.Getenv("GREMLINS_FAKE_OVERLAY") == "" || strings.Contains(os.Getenv("GOFLAGS"), "overlay.json")
-	if strings.HasSuffix(mode, "-reach") && os.Getenv("GREMLINS_MUTANT") == "7" && overlayOK {
+	wd, _ := os.Getwd()
+	inB := !strings.Contains(mode, "-in-b") || filepath.Base(wd) == "b"
+	mode = strings.Replace(mode, "-in-b", "", 1)
+	if strings.HasSuffix(mode, "-reach") && os.Getenv("GREMLINS_MUTANT") == "7" && overlayOK && inB {
 		_ = os.WriteFile(os.Getenv("GREMLINS_REACHED"), nil, 0o600) //nolint:gosec // G703: the reach file the test named
 	}
 	switch strings.TrimSuffix(mode, "-reach") {
@@ -363,19 +366,45 @@ func TestSchemaExecutorJudgesThePlacedMutant(t *testing.T) {
 	}
 }
 
-func TestSchemaExecutorStopsAtTheFirstKill(t *testing.T) {
-	setFake(t, "fail-reach")
-	fake := &fakeSchemaBinary{}
+// twoPackageExecutor is a schema executor whose mutant selects example.com/a
+// and example.com/b, each with a binary.
+func twoPackageExecutor(t *testing.T, fake *fakeSchemaBinary) (*schemaExecutor, chan mutator.Mutator) {
+	t.Helper()
 	s, outCh := newTestSchemaExecutor(t, fake)
 	s.build.Binaries["example.com/b"] = "b.test"
 	s.legacy.dependents = dependentsFunc(func(string) []string { return []string{"example.com/b"} })
 	if err := os.Mkdir(filepath.Join(s.root, "b"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
+	return s, outCh
+}
+
+func TestSchemaExecutorStopsAtTheFirstKill(t *testing.T) {
+	setFake(t, "fail-reach")
+	fake := &fakeSchemaBinary{}
+	s, outCh := twoPackageExecutor(t, fake)
+	progress := &deadlineProgress{}
+	s.legacy.progress = progress
 	s.Start(workerpool.NewWorker(1, "w"))
 
 	if got := <-outCh; got.Status() != mutator.Killed || len(fake.args) != 1 {
 		t.Errorf("got %s after %d runs, want KILLED after a.test alone", got.Status(), len(fake.args))
+	}
+	// Room for both packages' runs, though the kill ended it after one.
+	if want := 2 * (3*time.Second + schemaBackstopGrace); !slices.Equal(progress.deadlines, []time.Duration{want}) {
+		t.Errorf("deadlines %v, want %s", progress.deadlines, want)
+	}
+}
+
+func TestSchemaExecutorLivesWhenAnyPackageReachesTheSite(t *testing.T) {
+	setFake(t, "pass-in-b-reach")
+	fake := &fakeSchemaBinary{}
+	s, outCh := twoPackageExecutor(t, fake)
+	s.Start(workerpool.NewWorker(1, "w"))
+
+	if got := <-outCh; got.Status() != mutator.Lived || len(fake.args) != 2 {
+		t.Errorf("got %s after %d runs, want LIVED after both", got.Status(), len(fake.args))
 	}
 }
 

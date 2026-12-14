@@ -220,10 +220,9 @@ func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryR
 
 	_, statErr := os.Stat(reach)
 	reached := statErr == nil
-	// A process the run left behind could still create it.
-	if err := os.Remove(reach); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		log.Errorf("cannot remove the reach file %s: %v\n", reach, err)
-	}
+	// A process the run left behind could still create it; the next run
+	// clears it again, and fails if it cannot.
+	_ = os.Remove(reach)
 	exitCode := -1 // signalled, or never started
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()
