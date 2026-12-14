@@ -194,6 +194,14 @@ func TestSchemaRunClearsAnEarlierReach(t *testing.T) {
 	if got.status != mutator.NotCovered {
 		t.Errorf("got %s, want NOT COVERED: the earlier run's reach counted", got.status)
 	}
+
+	setFake(t, "pass-reach")
+	if got := s.runOne(reach, "", nil, binaryRun{pkg: "example.com/a", bin: "a.test", dir: t.TempDir()}); got.status != mutator.Lived {
+		t.Fatalf("got %s, want LIVED", got.status)
+	}
+	if _, err := os.Stat(reach); err == nil {
+		t.Error("the reach file outlived its run")
+	}
 }
 
 func TestSchemaRunThatCannotClearTheReachFileHasNoVerdict(t *testing.T) {
@@ -266,14 +274,14 @@ func TestCombineRuns(t *testing.T) {
 		runs []runResult
 		want mutator.Status
 	}{
-		"no runs":                               {want: mutator.NotCovered},
-		"no run reached the site":               {runs: []runResult{r(mutator.NotCovered), r(mutator.NotCovered)}, want: mutator.NotCovered},
-		"one run reached the site":              {runs: []runResult{r(mutator.NotCovered), r(mutator.Lived)}, want: mutator.Lived},
-		"a failure without reach beats a pass":  {runs: []runResult{r(mutator.Lived), r(mutator.Errored)}, want: mutator.Errored},
-		"a kill beats a failure without reach":  {runs: []runResult{r(mutator.Errored), r(mutator.Killed)}, want: mutator.Killed},
-		"no verdict beats a kill":               {runs: []runResult{r(mutator.Killed), noVerdict}, want: mutator.Errored},
-		"the backstop beats no verdict":         {runs: []runResult{noVerdict, r(mutator.TimedOut)}, want: mutator.TimedOut},
-		"the binary's own timeout beats it all": {runs: []runResult{r(mutator.TimedOut), r(mutator.RunTimedOut), r(mutator.Killed)}, want: mutator.RunTimedOut},
+		"no runs":                                     {want: mutator.NotCovered},
+		"no run reached the site":                     {runs: []runResult{r(mutator.NotCovered), r(mutator.NotCovered)}, want: mutator.NotCovered},
+		"one run reached the site":                    {runs: []runResult{r(mutator.NotCovered), r(mutator.Lived)}, want: mutator.Lived},
+		"a failure without reach beats a pass":        {runs: []runResult{r(mutator.Lived), r(mutator.Errored)}, want: mutator.Errored},
+		"no verdict beats a failure without reach":    {runs: []runResult{r(mutator.Errored), noVerdict, r(mutator.Lived)}, want: mutator.Errored},
+		"the backstop beats no verdict":               {runs: []runResult{noVerdict, r(mutator.TimedOut)}, want: mutator.TimedOut},
+		"the binary's own timeout beats the backstop": {runs: []runResult{r(mutator.TimedOut), r(mutator.RunTimedOut)}, want: mutator.RunTimedOut},
+		"a kill beats it all":                         {runs: []runResult{r(mutator.RunTimedOut), noVerdict, r(mutator.Killed), r(mutator.Errored)}, want: mutator.Killed},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -302,6 +310,22 @@ func TestSchemaExecutorJudgesThePlacedMutant(t *testing.T) {
 	}
 	if want := filepath.Join(s.root, s.legacy.module.CallingDir); s.legacy.mutant.Workdir() != want {
 		t.Errorf("workdir %s, want %s", s.legacy.mutant.Workdir(), want)
+	}
+}
+
+func TestSchemaExecutorStopsAtTheFirstKill(t *testing.T) {
+	setFake(t, "fail-reach")
+	fake := &fakeSchemaBinary{}
+	s, outCh := newTestSchemaExecutor(t, fake)
+	s.build.Binaries["example.com/b"] = "b.test"
+	s.legacy.dependents = dependentsFunc(func(string) []string { return []string{"example.com/b"} })
+	if err := os.Mkdir(filepath.Join(s.root, "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.Start(workerpool.NewWorker(1, "w"))
+
+	if got := <-outCh; got.Status() != mutator.Killed || len(fake.args) != 1 {
+		t.Errorf("got %s after %d runs, want KILLED after a.test alone", got.Status(), len(fake.args))
 	}
 }
 
@@ -443,6 +467,13 @@ func TestSchemaNullRun(t *testing.T) {
 			t.Errorf("got %v, want the failing test, not ErrNoNullRun", err)
 		}
 	})
+	t.Run("a slow binary is no null run", func(t *testing.T) {
+		setFake(t, "timeout")
+		err := newDealer(&fakeSchemaBinary{}).schemaNullRun(t.Context(), "/r", t.TempDir(), &overlayCache{}, targets)(build, "a.test", dir)
+		if !errors.Is(err, schemata.ErrNoNullRun) {
+			t.Errorf("got %v, want ErrNoNullRun: its tests are slow, not red", err)
+		}
+	})
 	t.Run("no overlay is no null run", func(t *testing.T) {
 		setFake(t, "pass")
 		fake := &fakeSchemaBinary{}
@@ -458,7 +489,7 @@ func TestSchemaNullRun(t *testing.T) {
 }
 
 func TestSchemaExecutorsRouteEachMutant(t *testing.T) {
-	placed, red, netted := schemaTestMutant(t), schemaTestMutant(t), schemaTestMutant(t)
+	placed, red, netted, redElsewhere := schemaTestMutant(t), schemaTestMutant(t), schemaTestMutant(t), schemaTestMutant(t)
 	notCovered := schemaTestMutant(t)
 	notCovered.SetStatus(mutator.NotCovered)
 	var gotRunnable []mutator.Mutator
@@ -472,17 +503,21 @@ func TestSchemaExecutorsRouteEachMutant(t *testing.T) {
 
 		return schemata.Plan{
 			Placed: []schemata.Placed{{Mutator: placed, ID: 1}},
-			Netted: []schemata.NetEntry{{Mutator: red, Red: "example.com/a"}, {Mutator: netted, Reason: "r"}},
+			Netted: []schemata.NetEntry{
+				{Mutator: red, Red: "example.com/a"}, {Mutator: netted, Reason: "r"},
+				// Another mutant of the package selects the red one.
+				{Mutator: redElsewhere, Red: "example.com/b"},
+			},
 		}, nil
 	}
 	d := &MutantExecutorDealer{
 		mod: gomodule.GoModule{Name: "example.com", Root: "."}, wdDealer: workdir.NewCachedDealer(t.TempDir()),
 		prepare: prepare, schemata: true,
 	}
-	newExecutor := d.schemaExecutors(t.Context(), []mutator.Mutator{placed, notCovered, red, netted})
+	newExecutor := d.schemaExecutors(t.Context(), []mutator.Mutator{placed, notCovered, red, netted, redElsewhere})
 
-	if len(gotRunnable) != 3 || slices.Contains(gotRunnable, mutator.Mutator(notCovered)) {
-		t.Errorf("Prepare got %d mutants, want the 3 runnable ones", len(gotRunnable))
+	if len(gotRunnable) != 4 || slices.Contains(gotRunnable, mutator.Mutator(notCovered)) {
+		t.Errorf("Prepare got %d mutants, want the 4 runnable ones", len(gotRunnable))
 	}
 	wg := &sync.WaitGroup{}
 	if _, ok := newExecutor(placed, nil, wg).(*schemaExecutor); !ok {
@@ -491,7 +526,7 @@ func TestSchemaExecutorsRouteEachMutant(t *testing.T) {
 	if _, ok := newExecutor(red, nil, wg).(erroredExecutor); !ok {
 		t.Error("a mutant whose tests fail without it is not ERRORED")
 	}
-	for _, m := range []mutator.Mutator{netted, notCovered} {
+	for _, m := range []mutator.Mutator{netted, notCovered, redElsewhere} {
 		if _, ok := newExecutor(m, nil, wg).(*mutantExecutor); !ok {
 			t.Errorf("a %s mutant does not go through go test", m.Status())
 		}

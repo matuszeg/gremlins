@@ -120,15 +120,17 @@ func (m *MutantExecutorDealer) schemaExecutors(ctx context.Context, all []mutato
 		return m.NewExecutor
 	}
 
+	if m.cache != nil {
+		log.Infoln("schemata: the verdict cache serves only the mutants that go through go test")
+	}
 	ids := make(map[mutator.Mutator]int, len(plan.Placed))
 	for _, p := range plan.Placed {
 		ids[p.Mutator] = p.ID
 	}
-	// A failing test would "kill" such a mutant on the per-mutant path.
-	noVerdict := map[mutator.Mutator]bool{}
+	red := map[mutator.Mutator]string{}
 	for _, e := range plan.Netted {
 		if e.Red != "" {
-			noVerdict[e.Mutator] = true
+			red[e.Mutator] = e.Red
 		}
 	}
 	build := &plan.Build
@@ -138,8 +140,13 @@ func (m *MutantExecutorDealer) schemaExecutors(ctx context.Context, all []mutato
 		if id, ok := ids[mut]; ok {
 			return &schemaExecutor{legacy: legacy, build: build, overlays: overlays, root: root, id: id}
 		}
-		if noVerdict[mut] {
-			return erroredExecutor{legacy}
+		// A failing test would "kill" the mutant on the per-mutant path. A
+		// mutant netted for another mutant's selection of the red package
+		// selects only packages that passed.
+		if pkg, ok := red[mut]; ok {
+			if sel, _ := legacy.selection(mut.Pkg()); slices.Contains(sel.pkgs, pkg) {
+				return erroredExecutor{legacy}
+			}
 		}
 
 		return legacy
@@ -147,7 +154,7 @@ func (m *MutantExecutorDealer) schemaExecutors(ctx context.Context, all []mutato
 }
 
 // erroredExecutor records its mutant as ERRORED without running anything:
-// the tests it selects fail with no mutant switched on.
+// tests of a package it selects fail with no mutant switched on.
 type erroredExecutor struct {
 	*mutantExecutor
 }
@@ -250,12 +257,13 @@ func (m *MutantExecutorDealer) schemaNullRun(ctx context.Context, root, workDir 
 		used, err := run(runCtx, cmd, m.testMemoryLimit)
 		switch {
 		case used > 0:
-			return fmt.Errorf("%s in %s: ended by --test-memory-limit: it used %d MiB of %d MiB",
-				filepath.Base(bin), pkgDir, used>>20, m.testMemoryLimit>>20)
+			return fmt.Errorf("%s in %s: %w: ended by --test-memory-limit: it used %d MiB of %d MiB",
+				filepath.Base(bin), pkgDir, schemata.ErrNoNullRun, used>>20, m.testMemoryLimit>>20)
 		case err == nil:
 			return nil
-		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-			return fmt.Errorf("%s in %s: no verdict within %s", filepath.Base(bin), pkgDir, timeout+schemaBackstopGrace)
+		case errors.Is(runCtx.Err(), context.DeadlineExceeded), out.sawRunTimeout() && !out.sawFailedTest():
+			// Slow, not red: the mutants still get the per-mutant path.
+			return fmt.Errorf("%s in %s: %w: no verdict within %s", filepath.Base(bin), pkgDir, schemata.ErrNoNullRun, timeout)
 		case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0:
 			// exec.ErrWaitDelay: the binary passed, a child held its output.
 			return nil

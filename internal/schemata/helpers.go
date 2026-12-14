@@ -68,14 +68,17 @@ var helperDefs = slices.Concat([]helperDef{
 var {{.}}Active = func() int { n, _ := {{.}}strconv.Atoi({{.}}os.Getenv("GREMLINS_MUTANT")); return n }()
 `),
 	def("Reached", true, nil, []string{"os", "sync"}, `
+// {{.}}ReachedFile is read at start, before a test can change the environment.
+var {{.}}ReachedFile = {{.}}os.Getenv("GREMLINS_REACHED")
+
 var {{.}}ReachedOnce {{.}}sync.Once
 
-// {{.}}Reached creates the file GREMLINS_REACHED names, once per process, when
-// the active mutant's site runs. A sync.Once, as user code may call helpers
-// from many goroutines.
+// {{.}}Reached creates {{.}}ReachedFile, once per process, when the active
+// mutant's site runs. A sync.Once, as user code may call helpers from many
+// goroutines.
 func {{.}}Reached() {
 	{{.}}ReachedOnce.Do(func() {
-		if p := {{.}}os.Getenv("GREMLINS_REACHED"); p != "" {
+		if p := {{.}}ReachedFile; p != "" {
 			if f, err := {{.}}os.OpenFile(p, {{.}}os.O_CREATE|{{.}}os.O_WRONLY, 0o600); err == nil {
 				_ = f.Close()
 			}

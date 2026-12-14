@@ -75,7 +75,7 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 	}
 	// Outside the module, so no test walking its package sees it; named by
 	// worker, so that two workers never share one.
-	reach, err := filepath.Abs(filepath.Join(m.wdDealer.WorkDir(), fmt.Sprintf("schemata-reached-%s-%d", w.Name, w.ID)))
+	reach, err := filepath.Abs(filepath.Join(m.wdDealer.WorkDir(), fmt.Sprintf("schemata-reached-%s-%d-%d", w.Name, w.ID, s.id)))
 	if err != nil {
 		log.Errorf("mutant at %s runs through go test instead of the schema binaries: %v\n", m.mutant.Position(), err)
 		m.Start(w)
@@ -131,8 +131,10 @@ func (s *schemaExecutor) runAll(reach, overlay string, tests []string, runs []bi
 	results := make([]runResult, 0, len(runs))
 	for _, r := range runs {
 		res := s.runOne(reach, overlay, tests, r)
-		if res.status == mutator.Skipped {
-			return mutator.Skipped
+		// A kill is the verdict, whatever the other packages' runs would
+		// say: one go test over them all is KILLED by any failing test.
+		if res.status == mutator.Skipped || res.status == mutator.Killed {
+			return res.status
 		}
 		results = append(results, res)
 	}
@@ -149,10 +151,10 @@ type runResult struct {
 }
 
 // combineRuns is the verdict over the package runs, read as one go test over
-// the same packages is: a binary's own timeout first, then the backstop,
-// then a run with no verdict, then a kill. Past those, a failure without
-// reach is ERRORED; then the mutant LIVED if any run reached its site, and is
-// NOT COVERED if none did, or if there were no runs.
+// the same packages is: a kill first, then a binary's own timeout, then the
+// backstop, then a run with no verdict. Past those, a failure without reach
+// is ERRORED; then the mutant LIVED if any run reached its site, and is NOT
+// COVERED if none did, or if there were no runs.
 func combineRuns(results []runResult) mutator.Status {
 	best, bestRank := mutator.NotCovered, 0
 	for _, r := range results {
@@ -167,6 +169,8 @@ func combineRuns(results []runResult) mutator.Status {
 // rank orders run results for combineRuns, higher first.
 func (r runResult) rank() int {
 	switch r.status {
+	case mutator.Killed:
+		return 7
 	case mutator.RunTimedOut:
 		return 6
 	case mutator.TimedOut:
@@ -177,8 +181,6 @@ func (r runResult) rank() int {
 		}
 
 		return 2
-	case mutator.Killed:
-		return 3
 	case mutator.Lived:
 		return 1
 	case mutator.NotCovered, mutator.Runnable, mutator.Skipped, mutator.NotViable, mutator.Flaky:
@@ -189,8 +191,8 @@ func (r runResult) rank() int {
 }
 
 // runOne runs one package's test binary with the mutant switched on and
-// classifies the run. The reach file is cleared before the run, so that an
-// earlier run cannot credit this one with reaching the site.
+// classifies the run. The reach file is cleared before and after the run, so
+// that no other run can credit this one with reaching the site.
 func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryRun) runResult {
 	m := s.legacy
 	pos := m.mutant.Position()
@@ -219,6 +221,10 @@ func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryR
 
 	_, statErr := os.Stat(reach)
 	reached := statErr == nil
+	// A process the run left behind could still create it.
+	if err := os.Remove(reach); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Errorf("cannot remove the reach file %s: %v\n", reach, err)
+	}
 	exitCode := -1 // signalled, or never started
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()

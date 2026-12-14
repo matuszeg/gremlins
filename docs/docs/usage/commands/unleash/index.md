@@ -845,11 +845,18 @@ counts as reached only when its switched-on code ran: one whose tests pass
 without ever reaching it is `NOT COVERED`, and one whose tests fail without
 reaching it is `ERRORED`, since its tests failed for some other reason.
 
-Before any mutant runs, each binary runs once with no mutant switched on. A
-mutant whose tests fail then can reach no verdict, so it is `ERRORED`. A
-mutant the rewrite cannot place, or whose package does not build rewritten,
-is tested as without this flag; the log says why. The flag has no effect in
-[integration mode](#integration-mode) or a dry run.
+Before any mutant runs, each binary runs once with no mutant switched on,
+with every test the run's mutants select in its package. A mutant that
+selects a package whose tests fail then can reach no verdict, so it is
+`ERRORED`. A mutant the rewrite cannot place, whose package does not build
+rewritten, or whose package's binary is too slow or uses too much memory on
+that first run, is tested as without this flag; the log says why. The flag
+has no effect in [integration mode](#integration-mode) or a dry run, and the
+[verdict cache](#cache-dir) serves only the mutants tested without it.
+
+A mutant is switched on through the `GREMLINS_MUTANT` environment variable,
+so a test that starts a copy of its own binary, or a program built from the
+module, with an environment of its own runs that copy without the mutant.
 
 ```shell
 gremlins unleash --schemata
