@@ -19,6 +19,8 @@ package engine
 import (
 	"go/ast"
 	"go/token"
+	"strconv"
+	"strings"
 
 	"github.com/go-gremlins/gremlins/internal/mutator"
 )
@@ -33,16 +35,93 @@ type spanMutation struct {
 	end   token.Pos
 }
 
-// spanMutations returns the span mutants node holds.
-func spanMutations(node ast.Node) []spanMutation {
+// spanFinder finds the span mutants of one file.
+type spanFinder struct {
+	// fmtName is the name the file imports fmt under, empty when it can't
+	// call fmt.Errorf by a qualified name.
+	fmtName string
+}
+
+func newSpanFinder(file *ast.File) spanFinder {
+	var f spanFinder
+	for _, imp := range file.Imports {
+		if path, _ := strconv.Unquote(imp.Path.Value); path != "fmt" {
+			continue
+		}
+		name := "fmt"
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		// Neither import gives fmt a name to call Errorf by.
+		if name == "_" || name == "." {
+			continue
+		}
+		f.fmtName = name
+	}
+
+	return f
+}
+
+// mutations returns the span mutants node holds.
+func (f spanFinder) mutations(node ast.Node) []spanMutation {
 	switch n := node.(type) {
 	case *ast.FuncDecl:
 		return boolReturns(n.Type, n.Body)
 	case *ast.FuncLit:
 		return boolReturns(n.Type, n.Body)
+	case *ast.CallExpr:
+		return f.wrapVerbs(n)
 	default:
 		return nil
 	}
+}
+
+// wrapVerbs makes each %w verb in the format of a fmt.Errorf call a %v, which
+// keeps the message and drops the wrapped error from the chain.
+func (f spanFinder) wrapVerbs(call *ast.CallExpr) []spanMutation {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || f.fmtName == "" || sel.Sel.Name != "Errorf" || len(call.Args) == 0 {
+		return nil
+	}
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != f.fmtName {
+		return nil
+	}
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return nil
+	}
+	var mutations []spanMutation
+	// The source text, so an offset in it is an offset in the file.
+	for _, at := range wrapVerbOffsets(lit.Value) {
+		start := lit.ValuePos + token.Pos(at)
+		mutations = append(mutations, spanMutation{mt: mutator.UnwrapError, start: start, end: start + 1, text: "v"})
+	}
+
+	return mutations
+}
+
+// wrapVerbOffsets returns the offset of the verb letter of each %w in a
+// format string, skipping %% and reading past flags, width and precision.
+func wrapVerbOffsets(format string) []int {
+	var offsets []int
+	// A range loop, so no mutant can make the scan run forever; done marks
+	// where the last verb ended.
+	done := -1
+	for i := range len(format) {
+		if i <= done || format[i] != '%' {
+			continue
+		}
+		j := i + 1
+		for j < len(format) && strings.IndexByte("+-# 0123456789.*[]", format[j]) >= 0 {
+			j++
+		}
+		if j < len(format) && format[j] == 'w' {
+			offsets = append(offsets, j)
+		}
+		done = j
+	}
+
+	return offsets
 }
 
 // boolReturns makes each expression a function whose one result is a bool

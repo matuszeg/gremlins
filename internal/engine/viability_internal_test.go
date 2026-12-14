@@ -193,3 +193,13 @@ func TestOnlyAMutationThatCanFailIsChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAnEditThatCanFailIsChecked(t *testing.T) {
+	t.Parallel()
+	if !editMayNotCompile(mutator.ReturnBool) {
+		t.Error("a constant return can leave a variable unused, so it is checked")
+	}
+	if editMayNotCompile(mutator.UnwrapError) {
+		t.Error("a format verb is a string's content, so it is not checked")
+	}
+}

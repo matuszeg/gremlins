@@ -117,6 +117,7 @@ const (
 	InvertNegatives
 	RemoveSelfAssignments
 	ReturnBool
+	UnwrapError
 )
 
 // Types allows to iterate over Type.
@@ -133,6 +134,7 @@ var Types = []Type{
 	InvertNegatives,
 	RemoveSelfAssignments,
 	ReturnBool,
+	UnwrapError,
 }
 
 func (mt Type) String() string {
@@ -161,6 +163,8 @@ func (mt Type) String() string {
 		return "REMOVE_SELF_ASSIGNMENTS"
 	case ReturnBool:
 		return "RETURN_BOOL"
+	case UnwrapError:
+		return "UNWRAP_ERROR"
 
 	default:
 		panic("this should not happen")

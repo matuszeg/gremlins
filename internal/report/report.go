@@ -191,6 +191,8 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.RemoveSelfAssignments++
 	case mutator.ReturnBool:
 		rep.mutatorStatistics.ReturnBool++
+	case mutator.UnwrapError:
+		rep.mutatorStatistics.UnwrapError++
 	}
 }
 

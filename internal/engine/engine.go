@@ -305,6 +305,7 @@ func (mu *Engine) runOnFile(fileName string) {
 	directives := buildDirectiveIndex(set, file)
 	ids := newMutantIDs(idPath)
 
+	spans := newSpanFinder(file)
 	skip := map[ast.Node]bool{}
 	for _, scope := range declScopes(file) {
 		ids.decl = scope.name
@@ -318,7 +319,7 @@ func (mu *Engine) runOnFile(fileName string) {
 			for _, b := range tailBranches(node) {
 				skip[b] = true
 			}
-			for _, span := range spanMutations(node) {
+			for _, span := range spans.mutations(node) {
 				mu.findSpanMutation(fileName, set, file, span, evaluated, reasons, directives, ids)
 			}
 			n, ok := NewTokenNode(node)
@@ -403,14 +404,14 @@ func (mu *Engine) findSpanMutation(fileName string, set *token.FileSet, file *as
 	}
 	tm := newSpanMutant(mu.pkgName(fileName), set, file, span)
 	mu.emit(tm, evaluated, reasons, directives, ids, func(status mutator.Status) bool {
-		return mu.viableEdit(status, tm.Position(), tm.EndPosition(), span.text)
+		return mu.viableEdit(status, span.mt, tm.Position(), tm.EndPosition(), span.text)
 	})
 }
 
 // viableEdit reports whether the span edit yields legal Go, asking only as
 // viable does for a token.
-func (mu *Engine) viableEdit(status mutator.Status, pos, end token.Position, text string) bool {
-	if mu.viability == nil || status == mutator.Skipped || len(mu.mutantIDs) > 0 {
+func (mu *Engine) viableEdit(status mutator.Status, mt mutator.Type, pos, end token.Position, text string) bool {
+	if mu.viability == nil || status == mutator.Skipped || len(mu.mutantIDs) > 0 || !editMayNotCompile(mt) {
 		return true
 	}
 
@@ -455,6 +456,13 @@ func (mu *Engine) viable(status mutator.Status, pos token.Position, tok token.To
 	return mu.viability.Viable(pos, tokenMutations[mt][tok])
 }
 
+// editMayNotCompile reports whether a span edit of type mt can leave its
+// package illegal: a returned expression made a constant can leave a variable
+// or an import unused, while a format verb is only a string's content.
+func editMayNotCompile(mt mutator.Type) bool {
+	return mt != mutator.UnwrapError
+}
+
 // mayNotCompile reports whether mt can turn tok into code the compiler rejects:
 // arithmetic on strings or on a constant later divided by, an assignment
 // operator on strings, a break or continue moved out of its place, and a shift
@@ -470,7 +478,7 @@ func mayNotCompile(mt mutator.Type, tok token.Token) bool {
 		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
 	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
 		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives,
-		mutator.ReturnBool:
+		mutator.ReturnBool, mutator.UnwrapError:
 		return false
 	}
 

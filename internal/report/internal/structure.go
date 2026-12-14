@@ -87,4 +87,5 @@ type MutatorType struct {
 	InvertNegatives          int `json:"invert_negatives,omitempty"`
 	RemoveSelfAssignments    int `json:"remove_self_assignments,omitempty"`
 	ReturnBool               int `json:"return_bool,omitempty"`
+	UnwrapError              int `json:"unwrap_error,omitempty"`
 }

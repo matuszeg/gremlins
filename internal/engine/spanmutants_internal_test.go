@@ -39,8 +39,9 @@ func spansIn(t *testing.T, src string) []string {
 		t.Fatal(err)
 	}
 	var got []string
+	finder := newSpanFinder(file)
 	ast.Inspect(file, func(n ast.Node) bool {
-		for _, s := range spanMutations(n) {
+		for _, s := range finder.mutations(n) {
 			from, to := set.Position(s.start).Offset, set.Position(s.end).Offset
 			got = append(got, fmt.Sprintf("%s %q -> %q", s.mt, src[from:to], s.text))
 		}
@@ -112,8 +113,9 @@ func TestSpanMutantAppliesItsTextInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	var spans []spanMutation
+	finder := newSpanFinder(file)
 	ast.Inspect(file, func(n ast.Node) bool {
-		spans = append(spans, spanMutations(n)...)
+		spans = append(spans, finder.mutations(n)...)
 
 		return true
 	})
@@ -198,5 +200,78 @@ func TestTypeViabilityJudgesASpanEdit(t *testing.T) {
 	}
 	if !v.ViableEdit(at(15, 9, cmp), at(16, 2, len(src)+1), "true") {
 		t.Error("an edit past the end of the file judged not viable")
+	}
+}
+
+func TestUnwrapErrorMutants(t *testing.T) {
+	t.Parallel()
+	testCases := map[string]struct {
+		src  string
+		want []string
+	}{
+		"each %w becomes a %v": {
+			src:  "package a\n\nimport \"fmt\"\n\nfunc F(a, b error) error { return fmt.Errorf(\"%w: %d: %w\", a, 1, b) }\n",
+			want: []string{`UNWRAP_ERROR "w" -> "v"`, `UNWRAP_ERROR "w" -> "v"`},
+		},
+		"past flags, an argument index and %%": {
+			src:  "package a\n\nimport \"fmt\"\n\nfunc F(a error) error { return fmt.Errorf(\"100%% %-3[1]w\", a) }\n",
+			want: []string{`UNWRAP_ERROR "w" -> "v"`},
+		},
+		"in a raw string": {
+			src:  "package a\n\nimport \"fmt\"\n\nfunc F(a error) error { return fmt.Errorf(`read: %w`, a) }\n",
+			want: []string{`UNWRAP_ERROR "w" -> "v"`},
+		},
+		"fmt imported under another name": {
+			src:  "package a\n\nimport f \"fmt\"\n\nfunc F(a error) error { return f.Errorf(\"%w\", a) }\n",
+			want: []string{`UNWRAP_ERROR "w" -> "v"`},
+		},
+		"not fmt.Errorf": {
+			src: "package a\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\ntype e struct{}\n\nfunc (e) Errorf(string, ...any) error { return nil }\n\n" +
+				"func F(a error, format string) error {\n\t_ = fmt.Sprintf(\"%w\", a)\n\t_ = e{}.Errorf(\"%w\", a)\n\t_ = fmt.Errorf(format, a)\n\treturn errors.New(\"%w\")\n}\n",
+		},
+		"%% then w is no verb": {
+			src: "package a\n\nimport \"fmt\"\n\nfunc F() error { return fmt.Errorf(\"%%w\") }\n",
+		},
+		"without fmt": {
+			src: "package a\n\ntype p struct{}\n\nfunc (p) Errorf(string, ...any) error { return nil }\n\nvar fmt p\n\nvar err = fmt.Errorf(\"%w\", nil)\n",
+		},
+		"fmt imported by name beside a blank import": {
+			src:  "package a\n\nimport (\n\t\"fmt\"\n\t_ \"fmt\"\n)\n\nfunc F(a error) error { return fmt.Errorf(\"%w\", a) }\n",
+			want: []string{`UNWRAP_ERROR "w" -> "v"`},
+		},
+		"an Errorf that is no selector": {
+			src: "package a\n\nimport \"fmt\"\n\nfunc Errorf(string, ...any) error { return nil }\n\nvar _ = fmt.Sprint\n\nvar err = Errorf(\"%w\", nil)\n",
+		},
+		"fmt imported for its side effects": {
+			src: "package a\n\nimport _ \"fmt\"\n\ntype p struct{}\n\nfunc (p) Errorf(string, ...any) error { return nil }\n\nvar fmt p\n\nvar err = fmt.Errorf(\"%w\", nil)\n",
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(tc.want, spansIn(t, tc.src)); diff != "" {
+				t.Errorf("span mutants (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestWrapVerbOffsets(t *testing.T) {
+	t.Parallel()
+	for format, want := range map[string][]int{
+		`"%w"`:       {2},
+		`"%v %w %s"`: {5},
+		`"%%w %w"`:   {6},
+		`"%+.2[2]w"`: {8},
+		`"%"`:        nil,
+		`"plain"`:    nil,
+		`"%d%w"`:     {4},
+		`%`:          nil,
+		`%+`:         nil,
+		`%w%%%w`:     {1, 5},
+	} {
+		if diff := cmp.Diff(want, wrapVerbOffsets(format)); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", format, diff)
+		}
 	}
 }
