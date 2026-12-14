@@ -90,6 +90,10 @@ func TestMutantDefaultStatus(t *testing.T) {
 			mutantType: mutator.BreakRange,
 			expected:   false,
 		},
+		{
+			mutantType: mutator.RemoveDefer,
+			expected:   false,
+		},
 	}
 
 	for _, tc := range testCases {

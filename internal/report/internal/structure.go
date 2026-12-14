@@ -90,4 +90,5 @@ type MutatorType struct {
 	UnwrapError              int `json:"unwrap_error,omitempty"`
 	SkipLoop                 int `json:"skip_loop,omitempty"`
 	BreakRange               int `json:"break_range,omitempty"`
+	RemoveDefer              int `json:"remove_defer,omitempty"`
 }

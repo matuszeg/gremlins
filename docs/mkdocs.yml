@@ -68,6 +68,7 @@ nav:
           - usage/mutations/unwrap_error.md
           - usage/mutations/skip_loop.md
           - usage/mutations/break_range.md
+          - usage/mutations/remove_defer.md
       - Continuous integration:
           - usage/ci/github-action.md
           - usage/ci/docker.md

@@ -120,6 +120,7 @@ const (
 	UnwrapError
 	SkipLoop
 	BreakRange
+	RemoveDefer
 )
 
 // Types allows to iterate over Type.
@@ -139,6 +140,7 @@ var Types = []Type{
 	UnwrapError,
 	SkipLoop,
 	BreakRange,
+	RemoveDefer,
 }
 
 func (mt Type) String() string {
@@ -173,6 +175,8 @@ func (mt Type) String() string {
 		return "SKIP_LOOP"
 	case BreakRange:
 		return "BREAK_RANGE"
+	case RemoveDefer:
+		return "REMOVE_DEFER"
 
 	default:
 		panic("this should not happen")

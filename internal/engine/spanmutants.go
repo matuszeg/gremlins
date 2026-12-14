@@ -95,6 +95,13 @@ func (f spanFinder) mutations(node ast.Node) []spanMutation {
 		return falseCondition(n)
 	case *ast.RangeStmt:
 		return breakAfterFirst(n)
+	case *ast.DeferStmt:
+		// The call then runs where it is written, not when the function returns.
+		if releasesLock(n.Call) {
+			return nil
+		}
+
+		return []spanMutation{{mt: mutator.RemoveDefer, start: n.Defer, end: n.Call.Pos()}}
 	default:
 		return nil
 	}
@@ -245,4 +252,13 @@ func leaves(stmt ast.Stmt) bool {
 	default:
 		return false
 	}
+}
+
+// releasesLock reports whether call is x.Unlock() or x.RUnlock(). Unlocking
+// at once leaves the rest of the function unguarded, which only a test racing
+// two callers can see, so such mutants mostly survive as noise.
+func releasesLock(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+
+	return ok && len(call.Args) == 0 && (sel.Sel.Name == "Unlock" || sel.Sel.Name == "RUnlock")
 }

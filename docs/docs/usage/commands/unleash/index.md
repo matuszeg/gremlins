@@ -810,6 +810,16 @@ The output file in JSON format and has the following structure:
     The JSON output file is not _pretty printed_; it is optimised for machine reading.
 [//]: # (@formatter:on)
 
+### Remove defer
+
+:material-flag: `--remove-defer` · :material-sign-direction: Default: `false`
+
+Enables/disables the [REMOVE DEFER](../../mutations/remove_defer.md) mutant type.
+
+```shell
+gremlins unleash --remove-defer
+```
+
 ### Remove self-assignments
 
 :material-flag: `--remove-self-assignments` · :material-sign-direction: Default: `true`

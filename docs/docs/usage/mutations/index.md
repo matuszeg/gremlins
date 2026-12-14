@@ -29,6 +29,7 @@ Each _mutant type_ can be enabled or disabled, and only a subset of mutations is
 | [UNWRAP ERROR](unwrap_error.md)                        |  FALSE  |
 | [SKIP LOOP](skip_loop.md)                              |  FALSE  |
 | [BREAK RANGE](break_range.md)                          |  FALSE  |
+| [REMOVE DEFER](remove_defer.md)                        |  FALSE  |
 
 ## Mutants Gremlins does not generate
 

@@ -316,6 +316,17 @@ func TestLoopMutants(t *testing.T) {
 	}
 }
 
+func TestRemoveDeferMutants(t *testing.T) {
+	t.Parallel()
+	// An unlock is left deferred; a call named Unlock that takes an argument
+	// is not a lock's.
+	const src = "package a\n\nimport \"sync\"\n\nfunc F(mu *sync.RWMutex, u interface{ Unlock(int) }) {\n\tmu.Lock()\n\tdefer mu.Unlock()\n\tdefer mu.RUnlock()\n\tdefer u.Unlock(1)\n\tdefer func() {\n\t\t_ = recover()\n\t}()\n}\n"
+	want := []string{`REMOVE_DEFER "defer " -> ""`, `REMOVE_DEFER "defer " -> ""`}
+	if diff := cmp.Diff(want, spansIn(t, src)); diff != "" {
+		t.Errorf("span mutants (-want +got):\n%s", diff)
+	}
+}
+
 func TestBreakRangeIsReportedAtTheBodyAndBreaksTheLoop(t *testing.T) {
 	t.Parallel()
 	const src = "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\ts += x // add\n\t}\n\treturn\n}\n"

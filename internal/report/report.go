@@ -197,6 +197,8 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.SkipLoop++
 	case mutator.BreakRange:
 		rep.mutatorStatistics.BreakRange++
+	case mutator.RemoveDefer:
+		rep.mutatorStatistics.RemoveDefer++
 	}
 }
 

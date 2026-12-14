@@ -116,6 +116,8 @@ mutants:
     enabled: false
   break-range:
     enabled: false
+  remove-defer:
+    enabled: false
 
 ```
 

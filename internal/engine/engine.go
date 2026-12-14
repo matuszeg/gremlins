@@ -459,7 +459,8 @@ func (mu *Engine) viable(status mutator.Status, pos token.Position, tok token.To
 // editMayNotCompile reports whether a span edit of type mt can leave its
 // package illegal: a returned expression or a loop condition made a constant
 // can leave a variable or an import unused, while a format verb is only a
-// string's content and a break that ends a range body always compiles.
+// string's content, a break that ends a range body always compiles, and a
+// deferred call is restricted as the same call standing alone.
 func editMayNotCompile(mt mutator.Type) bool {
 	return mt == mutator.ReturnBool || mt == mutator.SkipLoop
 }
@@ -479,7 +480,7 @@ func mayNotCompile(mt mutator.Type, tok token.Token) bool {
 		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
 	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
 		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives,
-		mutator.ReturnBool, mutator.UnwrapError, mutator.SkipLoop, mutator.BreakRange:
+		mutator.ReturnBool, mutator.UnwrapError, mutator.SkipLoop, mutator.BreakRange, mutator.RemoveDefer:
 		return false
 	}
 
