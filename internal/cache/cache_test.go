@@ -381,9 +381,14 @@ func TestStoreFailsToWrite(t *testing.T) {
 	if len(entries) != 1 {
 		t.Errorf("the temporary file was left behind: %v", entries)
 	}
-	// Its directory taken by a file cannot be made.
-	k2 := strings.Repeat("ab", 32)
-	writeFile(t, c.dir, "ab", "")
+	// Its directory taken by a file cannot be made. The first key's own
+	// directory, whose name comes from a hash, must not be the one taken.
+	prefix := "ab"
+	if strings.HasPrefix(k, prefix) {
+		prefix = "cd"
+	}
+	k2 := strings.Repeat(prefix, 32)
+	writeFile(t, c.dir, prefix, "")
 	if _, err := c.Store(k2, testPkg, mutator.Lived, ev); err == nil {
 		t.Error("stored under a file")
 	}
