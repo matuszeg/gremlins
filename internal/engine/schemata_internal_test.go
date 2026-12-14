@@ -760,3 +760,24 @@ func TestExecuteTestsUnderSchemataStopsWaitingWhenTheRunEnds(t *testing.T) {
 		t.Errorf("judged %d and built %d mutants of an interrupted run", len(res.Mutants), len(d.built))
 	}
 }
+
+func TestQueuePopReturnsAWaitingMutantWhileTheWalkGoesOn(t *testing.T) {
+	q := &mutantQueue{cond: sync.NewCond(&sync.Mutex{})}
+	q.push(schemaTestMutant(t))
+	got := make(chan bool, 1)
+	go func() {
+		_, more := q.pop()
+		got <- more
+	}()
+	// Bounded, so that a pop that waits for the walk to end fails here
+	// instead of hanging the test.
+	select {
+	case more := <-got:
+		if !more {
+			t.Error("pop reported the queue closed")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pop waited for the walk to end with a mutant ready")
+	}
+	q.close()
+}
