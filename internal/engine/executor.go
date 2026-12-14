@@ -90,6 +90,8 @@ type MutantExecutorDealer struct {
 	testCPU           int
 	confirmKills      int
 	progress          Progress
+	prepare           PrepareFunc
+	schemata          bool
 }
 
 // ExecutorDealerOption is the defining option for the initialisation of a ExecutorDealer.
@@ -207,6 +209,7 @@ func NewExecutorDealer(ctx context.Context, mod gomodule.GoModule, wdd workdir.D
 		confirmKills:      configuration.Get[int](configuration.UnleashConfirmKillsKey),
 		execContext:       exec.CommandContext,
 		progress:          noProgress{},
+		schemata:          configuration.Get[bool](configuration.UnleashSchemataKey),
 	}
 	if !dryRun {
 		jd.cache = newCache(mod, wdd, buildTags, testCPU, integrationMode)
@@ -690,18 +693,30 @@ type testRun struct {
 }
 
 // selectTests narrows the packages' suites to the tests that execute the
-// mutated line. Whenever the map cannot answer confidently, it runs whole suites.
+// mutated line, and records them on the mutant.
 func (m *mutantExecutor) selectTests(pkg string) testRun {
+	sel, names := m.selection(pkg)
+	if names != nil {
+		m.mutant.SetTestsRun(names)
+	}
+
+	return sel
+}
+
+// selection is the run selectTests picks, with the qualified names of the
+// tests it narrows to, nil for whole suites. Whenever the map cannot answer
+// confidently, it runs whole suites.
+func (m *mutantExecutor) selection(pkg string) (testRun, []string) {
 	pkgs := m.packages(pkg)
 	wholeSuites := testRun{pkgs: pkgs}
 	// A package the map could not see whole may hold the test that kills the mutant.
 	if m.testMap == nil || m.integrationMode || !m.testMap.Mapped(pkg) {
-		return wholeSuites
+		return wholeSuites, nil
 	}
 	tests := within(m.testMap.TestsFor(m.mutant.Position()), pkgs)
 	// A covered mutant with no covering test means the map is incomplete.
 	if len(tests) == 0 {
-		return wholeSuites
+		return wholeSuites, nil
 	}
 
 	var sel testRun
@@ -723,11 +738,10 @@ func (m *mutantExecutor) selectTests(pkg string) testRun {
 	// Past this, the -run pattern can exceed Windows' command-line limit, and
 	// selection saves little anyway.
 	if len(sel.tests) > maxSelectedTests {
-		return wholeSuites
+		return wholeSuites, nil
 	}
-	m.mutant.SetTestsRun(names)
 
-	return sel
+	return sel, names
 }
 
 // within keeps the tests that live in one of pkgs.

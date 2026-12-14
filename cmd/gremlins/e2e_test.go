@@ -44,6 +44,7 @@ func TestUnleashEndToEnd(t *testing.T) {
 		name     string
 		fixture  string
 		pkg      string // relative to the module root; empty means "."
+		wantLog  string // a line the log must hold, when set
 		args     []string
 		want     []string
 		wantExit int
@@ -113,6 +114,46 @@ func TestUnleashEndToEnd(t *testing.T) {
 			wantExit: 19,
 		},
 		{
+			name:    "schemata judges the mutants as go test does",
+			fixture: "basic",
+			args:    []string{"--schemata", "--threshold-mcover", "100"},
+			want: []string{
+				"calc.go:5:7 CONDITIONALS_BOUNDARY LIVED",
+				"calc.go:5:7 CONDITIONALS_NEGATION KILLED",
+				"calc.go:14:11 ARITHMETIC_BASE NOT COVERED",
+				"calc.go:19:11 ARITHMETIC_BASE SKIPPED",
+				// The binary runs in the package's directory, so testdata is there.
+				"greet/greet.go:8:11 CONDITIONALS_NEGATION KILLED",
+				"greet/greet.go:9:5 REMOVE_SELF_ASSIGNMENTS KILLED",
+			},
+			wantLog:  "schemata: 4 mutants placed, 0 netted",
+			wantExit: 11,
+		},
+		{
+			name:     "schemata runs the dependent packages' binaries with cross-package",
+			fixture:  "crosspkg",
+			args:     []string{"--schemata", "--coverpkg", "./...", "--cross-package", "--threshold-efficacy", "100"},
+			want:     []string{"inner/inner.go:5:11 ARITHMETIC_BASE KILLED"},
+			wantLog:  "schemata: 1 mutants placed, 0 netted",
+			wantExit: 0,
+		},
+		{
+			name:     "schemata has no effect in integration mode",
+			fixture:  "crosspkg",
+			args:     []string{"--schemata", "--coverpkg", "./...", "--integration"},
+			want:     []string{"inner/inner.go:5:11 ARITHMETIC_BASE KILLED"},
+			wantLog:  "schemata has no effect in integration mode",
+			wantExit: 0,
+		},
+		{
+			name:     "a schema binary runs past its timeout",
+			fixture:  "timeout",
+			args:     []string{"--schemata", "--timeout-coefficient", "1", "--conditionals-negation=false", "--fail-on", "timed-out"},
+			want:     []string{"drain.go:6:4 INCREMENT_DECREMENT RUN TIMED OUT"},
+			wantLog:  "schemata: 1 mutants placed, 0 netted",
+			wantExit: 19,
+		},
+		{
 			name:     "a kill that does not repeat is booked without confirm-kills",
 			fixture:  "flaky",
 			want:     []string{"flaky.go:4:35 ARITHMETIC_BASE KILLED", "flaky.go:7:35 ARITHMETIC_BASE KILLED"},
@@ -152,6 +193,9 @@ func TestUnleashEndToEnd(t *testing.T) {
 				exit = exitErr.ExitCode()
 			} else if err != nil {
 				t.Fatalf("running gremlins: %v", err)
+			}
+			if tc.wantLog != "" && !strings.Contains(log.String(), tc.wantLog) {
+				t.Errorf("log lacks %q:\n%s", tc.wantLog, log.String())
 			}
 			if exit != tc.wantExit {
 				t.Errorf("exit code %d, want %d\n%s", exit, tc.wantExit, log.String())

@@ -161,7 +161,7 @@ func TestNewRewriter(t *testing.T) {
 		"no_mutants":                  {src: "func f(a, b int) bool { return a < b }", tok: token.LSS},
 		"tok_mismatch":                {src: "func f(a, b int) bool { return a < b }", tok: token.LSS, siteTok: token.GTR, muts: []mutator.Type{cn}},
 		"assign_operand_no_type":      {src: "func f(a, b int) { a += b }", tok: token.ADD_ASSIGN, muts: []mutator.Type{mutator.InvertAssignments}, untype: "b", refusal: "without type information"},
-		"assign_stmt":                 {src: "func f(a int) { a += 1 }", tok: token.ADD_ASSIGN, muts: []mutator.Type{mutator.InvertAssignments}, want: "switch _zzActive { case 1: a -= 1; default: a += 1 }"},
+		"assign_stmt":                 {src: "func f(a int) { a += 1 }", tok: token.ADD_ASSIGN, muts: []mutator.Type{mutator.InvertAssignments}, want: "switch _zzActive { case 1: _zzReached(); a -= 1; default: a += 1 }"},
 		"nested_outer":                {src: "func f(a, b, c int) bool { return a+b < c }", tok: token.LSS, muts: []mutator.Type{cb}, want: "_zzLSS(1, 0, a+b, c)"},
 	}
 	runRewriterCases(t, cases)

@@ -828,6 +828,33 @@ mutant that really hangs times out twice, so each one costs a second timeout.
 gremlins unleash --retry-timed-out
 ```
 
+### Schemata
+
+:material-flag: `--schemata` · :material-sign-direction: Default: `false`
+
+Without this flag, every mutant's test run builds the package's tests again,
+with that one mutant in them. With it, Gremlins rewrites each mutated package
+once, so that every mutant is in the code behind a switch, builds each test
+binary once, and runs that binary once per mutant with only that mutant
+switched on. On a module whose tests take long to build, most of a run's time
+goes away.
+
+The binaries run in the module's own package directories, as `go test` runs
+them, so tests that read their testdata see what they always see. A mutant
+counts as reached only when its switched-on code ran: one whose tests pass
+without ever reaching it is `NOT COVERED`, and one whose tests fail without
+reaching it is `ERRORED`, since its tests failed for some other reason.
+
+Before any mutant runs, each binary runs once with no mutant switched on. A
+mutant whose tests fail then can reach no verdict, so it is `ERRORED`. A
+mutant the rewrite cannot place, or whose package does not build rewritten,
+is tested as without this flag; the log says why. The flag has no effect in
+[integration mode](#integration-mode) or a dry run.
+
+```shell
+gremlins unleash --schemata
+```
+
 ### Tags
 
 :material-flag: `--tags`/`-t` · :material-sign-direction: Default: empty

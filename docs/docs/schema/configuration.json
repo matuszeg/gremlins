@@ -294,6 +294,12 @@
           "type": "boolean",
           "default": false
         },
+        "schemata": {
+          "title": "Schemata",
+          "description": "Builds every mutant into one set of test binaries, switched on one at a time at run time, instead of building the tests once per mutant",
+          "type": "boolean",
+          "default": false
+        },
         "test-memory-limit": {
           "title": "Test memory limit",
           "description": "The cap on each mutant's test memory, in bytes with an optional M or G suffix",

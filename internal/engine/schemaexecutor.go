@@ -1,0 +1,254 @@
+/*
+ * Copyright 2026 The Gremlins Authors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/go-gremlins/gremlins/internal/engine/workerpool"
+	"github.com/go-gremlins/gremlins/internal/log"
+	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/go-gremlins/gremlins/internal/procgroup"
+	"github.com/go-gremlins/gremlins/internal/schemata"
+)
+
+// schemaExecutor judges one mutant by running the schema build's test
+// binaries with it switched on, instead of mutating the source and running
+// go test. The binaries run in the module's own package directories, as go
+// test does, and nothing is written into the module. It holds the go test
+// executor for its configuration and selection, and as the fallback for a
+// mutant it cannot run.
+type schemaExecutor struct {
+	legacy   *mutantExecutor
+	build    *schemata.Build
+	overlays *overlayCache
+	root     string
+	id       int
+}
+
+// binaryRun is one selected package's test binary and where it runs.
+type binaryRun struct {
+	pkg, bin, dir string
+}
+
+// Start is the workerpool.Executor entry point.
+func (s *schemaExecutor) Start(w *workerpool.Worker) {
+	m := s.legacy
+	if m.mutant.Status() != mutator.Runnable || m.dryRun || m.runCtx.Err() != nil {
+		m.Start(w)
+
+		return
+	}
+	m.mutant.SetWorkdir(filepath.Join(s.root, m.module.CallingDir))
+	sel := m.selectTests(m.mutant.Pkg())
+	runs, err := s.plan(sel)
+	var overlay string
+	if err == nil {
+		overlay, err = s.overlays.get(s.build, s.root, m.wdDealer.WorkDir())
+	}
+	if err != nil {
+		log.Errorf("mutant at %s runs through go test instead of the schema binaries: %v\n", m.mutant.Position(), err)
+		m.Start(w)
+
+		return
+	}
+	// Outside the module, so no test walking its package sees it; named by
+	// worker, so that two workers never share one.
+	reach, err := filepath.Abs(filepath.Join(m.wdDealer.WorkDir(), fmt.Sprintf("schemata-reached-%s-%d", w.Name, w.ID)))
+	if err != nil {
+		log.Errorf("mutant at %s runs through go test instead of the schema binaries: %v\n", m.mutant.Position(), err)
+		m.Start(w)
+
+		return
+	}
+
+	defer m.wg.Done()
+	all := func() mutator.Status {
+		return s.runAll(reach, overlay, sel.tests, runs)
+	}
+	m.mutant.SetStatus(m.confirmKill(all(), all))
+	m.outCh <- m.mutant
+}
+
+// plan resolves each selected package to its binary and directory. A package
+// without test files has no run, as go test passes it. Any other package it
+// cannot resolve fails the plan: running the others alone could miss the test
+// that kills the mutant.
+func (s *schemaExecutor) plan(sel testRun) ([]binaryRun, error) {
+	mod := s.legacy.module
+	mod.Root = s.root
+	runs := make([]binaryRun, 0, len(sel.pkgs))
+	for _, pkg := range sel.pkgs {
+		if s.build.NoTests[pkg] {
+			continue
+		}
+		bin, ok := s.build.Binaries[pkg]
+		if !ok {
+			return nil, fmt.Errorf("no schema test binary for %s", pkg)
+		}
+		dir, ok := mod.PackageDir(pkg)
+		if !ok {
+			return nil, fmt.Errorf("%s is not a package of module %s", pkg, mod.Name)
+		}
+		runs = append(runs, binaryRun{pkg: pkg, bin: bin, dir: dir})
+	}
+
+	return runs, nil
+}
+
+// runAll runs each package's binary in turn and combines their verdicts. An
+// interrupted run is SKIPPED.
+func (s *schemaExecutor) runAll(reach, overlay string, tests []string, runs []binaryRun) mutator.Status {
+	m := s.legacy
+	var deadline time.Duration
+	for _, r := range runs {
+		deadline += m.packageTimeout(r.pkg) + schemaBackstopGrace
+	}
+	m.progress.TestStarted(m.mutant, deadline)
+	defer m.progress.TestFinished(m.mutant)
+
+	results := make([]runResult, 0, len(runs))
+	for _, r := range runs {
+		res := s.runOne(reach, overlay, tests, r)
+		if res.status == mutator.Skipped {
+			return mutator.Skipped
+		}
+		results = append(results, res)
+	}
+
+	return combineRuns(results)
+}
+
+// runResult is one package run's verdict. noVerdict marks an ERRORED run that
+// reached no verdict at all, as opposed to one whose tests failed without
+// reaching the mutant's site.
+type runResult struct {
+	status    mutator.Status
+	noVerdict bool
+}
+
+// combineRuns is the verdict over the package runs, read as one go test over
+// the same packages is: a binary's own timeout first, then the backstop,
+// then a run with no verdict, then a kill. Past those, a failure without
+// reach is ERRORED; then the mutant LIVED if any run reached its site, and is
+// NOT COVERED if none did, or if there were no runs.
+func combineRuns(results []runResult) mutator.Status {
+	best, bestRank := mutator.NotCovered, 0
+	for _, r := range results {
+		if rank := r.rank(); rank > bestRank {
+			best, bestRank = r.status, rank
+		}
+	}
+
+	return best
+}
+
+// rank orders run results for combineRuns, higher first.
+func (r runResult) rank() int {
+	switch r.status {
+	case mutator.RunTimedOut:
+		return 6
+	case mutator.TimedOut:
+		return 5
+	case mutator.Errored:
+		if r.noVerdict {
+			return 4
+		}
+
+		return 2
+	case mutator.Killed:
+		return 3
+	case mutator.Lived:
+		return 1
+	case mutator.NotCovered, mutator.Runnable, mutator.Skipped, mutator.NotViable, mutator.Flaky:
+		return 0
+	default:
+		return 0
+	}
+}
+
+// runOne runs one package's test binary with the mutant switched on and
+// classifies the run. The reach file is cleared before the run, so that an
+// earlier run cannot credit this one with reaching the site.
+func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryRun) runResult {
+	m := s.legacy
+	pos := m.mutant.Position()
+	if err := os.Remove(reach); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Errorf("test run for %s reached no verdict: cannot clear %s: %v\n", pos, reach, err)
+
+		return runResult{status: mutator.Errored, noVerdict: true}
+	}
+
+	timeout := m.packageTimeout(r.pkg)
+	ctx, cancel := context.WithTimeout(m.runCtx, timeout+schemaBackstopGrace)
+	defer cancel()
+	cmd := m.execContext(ctx, r.bin, testBinaryArgs(timeout, m.testCPU, tests)...)
+	cmd.Dir = r.dir
+	cmd.Env = append(binaryEnv(m.wdDealer.WorkDir(), r.dir, overlay),
+		"GREMLINS_MUTANT="+strconv.Itoa(s.id),
+		"GREMLINS_REACHED="+reach,
+	)
+	out := &outputScanner{}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	cmd.WaitDelay = 2 * time.Second
+	procgroup.Setup(cmd)
+
+	used, err := run(ctx, cmd, m.testMemoryLimit)
+
+	_, statErr := os.Stat(reach)
+	reached := statErr == nil
+	exitCode := -1 // signalled, or never started
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
+	}
+	switch {
+	case err != nil && m.runCtx.Err() != nil:
+		return runResult{status: mutator.Skipped}
+	case used > 0:
+		log.Errorf("test run for %s ended by --test-memory-limit: it used %d MiB of %d MiB\n",
+			pos, used>>20, m.testMemoryLimit>>20)
+
+		return runResult{status: mutator.Errored, noVerdict: true}
+	case err != nil && out.sawRunTimeout() && !out.sawFailedTest():
+		return runResult{status: mutator.RunTimedOut}
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return runResult{status: mutator.TimedOut}
+	case exitCode < 0:
+		log.Errorf("test run for %s in %s reached no verdict: %v\n", pos, r.pkg, err)
+
+		return runResult{status: mutator.Errored, noVerdict: true}
+	case exitCode == 0 && reached:
+		return runResult{status: mutator.Lived}
+	case exitCode == 0:
+		return runResult{status: mutator.NotCovered}
+	case reached:
+		return runResult{status: mutator.Killed}
+	default:
+		log.Errorf("test run for %s in %s failed without reaching the mutant (exit %d); its output began: %s\n",
+			pos, r.pkg, exitCode, out.outputHead())
+
+		return runResult{status: mutator.Errored}
+	}
+}
