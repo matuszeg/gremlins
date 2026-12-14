@@ -112,6 +112,10 @@ mutants:
     enabled: false
   unwrap-error:
     enabled: false
+  skip-loop:
+    enabled: false
+  break-range:
+    enabled: false
 
 ```
 

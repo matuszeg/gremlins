@@ -118,6 +118,8 @@ const (
 	RemoveSelfAssignments
 	ReturnBool
 	UnwrapError
+	SkipLoop
+	BreakRange
 )
 
 // Types allows to iterate over Type.
@@ -135,6 +137,8 @@ var Types = []Type{
 	RemoveSelfAssignments,
 	ReturnBool,
 	UnwrapError,
+	SkipLoop,
+	BreakRange,
 }
 
 func (mt Type) String() string {
@@ -165,6 +169,10 @@ func (mt Type) String() string {
 		return "RETURN_BOOL"
 	case UnwrapError:
 		return "UNWRAP_ERROR"
+	case SkipLoop:
+		return "SKIP_LOOP"
+	case BreakRange:
+		return "BREAK_RANGE"
 
 	default:
 		panic("this should not happen")

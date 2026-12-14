@@ -275,3 +275,84 @@ func TestWrapVerbOffsets(t *testing.T) {
 		}
 	}
 }
+
+func TestLoopMutants(t *testing.T) {
+	t.Parallel()
+	testCases := map[string]struct {
+		src  string
+		want []string
+	}{
+		"a for condition becomes false": {
+			src:  "package a\n\nfunc F(n int) (s int) {\n\tfor i := 0; i < n; i++ {\n\t\ts += i\n\t}\n\treturn\n}\n",
+			want: []string{`SKIP_LOOP "i < n" -> "false"`},
+		},
+		"a while loop": {
+			src:  "package a\n\nfunc F(n int) {\n\tfor n > 0 {\n\t\tn--\n\t}\n}\n",
+			want: []string{`SKIP_LOOP "n > 0" -> "false"`},
+		},
+		"a loop with no condition, or a false one, is left": {
+			src: "package a\n\nfunc F() {\n\tfor {\n\t\tbreak\n\t}\n\tfor false {\n\t}\n}\n",
+		},
+		"a range body gets a break before its closing brace": {
+			src:  "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\ts += x\n\t}\n\treturn\n}\n",
+			want: []string{`BREAK_RANGE "" -> ";break;"`},
+		},
+		"a range body that already leaves, or is empty, is left": {
+			src: "package a\n\nfunc F(xs []int) int {\n\tfor range xs {\n\t}\n\tfor _, x := range xs {\n\t\treturn x\n\t}\n" +
+				"\tfor range xs {\n\t\tcontinue\n\t}\n\tfor range xs {\n\t\tbreak\n\t}\n\tfor range xs {\n\t\tpanic(1)\n\t}\n\treturn 0\n}\n",
+		},
+		"a range body that ends in another call": {
+			src:  "package a\n\nfunc F(xs []int, f func(int)) {\n\tfor _, x := range xs {\n\t\tf(x)\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "" -> ";break;"`},
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(tc.want, spansIn(t, tc.src)); diff != "" {
+				t.Errorf("span mutants (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestBreakRangeIsReportedAtTheBodyAndBreaksTheLoop(t *testing.T) {
+	t.Parallel()
+	const src = "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\ts += x // add\n\t}\n\treturn\n}\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, "a.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spans []spanMutation
+	finder := newSpanFinder(file)
+	ast.Inspect(file, func(n ast.Node) bool {
+		spans = append(spans, finder.mutations(n)...)
+
+		return true
+	})
+	m := newSpanMutant("example.com/a", set, file, spans[0])
+	m.SetWorkdir(dir)
+	out := t.TempDir()
+	if _, err := m.Apply(out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "a.go")) //nolint:gosec // the test's own directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\ts += x // add\n\t;break;}\n\treturn\n}\n"
+	if string(got) != want {
+		t.Errorf("mutated file:\n%s\nwant:\n%s", got, want)
+	}
+	if _, err := parser.ParseFile(token.NewFileSet(), "a.go", got, 0); err != nil {
+		t.Errorf("the mutated file does not parse: %v", err)
+	}
+	if pos, end := m.Position(), m.EndPosition(); pos.Line != 5 || pos.Column != 3 || end != pos {
+		t.Errorf("reported at %s to %s, want 5:3 for both", pos, end)
+	}
+}

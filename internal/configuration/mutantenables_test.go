@@ -82,6 +82,14 @@ func TestMutantDefaultStatus(t *testing.T) {
 			mutantType: mutator.UnwrapError,
 			expected:   false,
 		},
+		{
+			mutantType: mutator.SkipLoop,
+			expected:   false,
+		},
+		{
+			mutantType: mutator.BreakRange,
+			expected:   false,
+		},
 	}
 
 	for _, tc := range testCases {

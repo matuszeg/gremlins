@@ -199,7 +199,13 @@ func TestOnlyAnEditThatCanFailIsChecked(t *testing.T) {
 	if !editMayNotCompile(mutator.ReturnBool) {
 		t.Error("a constant return can leave a variable unused, so it is checked")
 	}
+	if !editMayNotCompile(mutator.SkipLoop) {
+		t.Error("a false loop condition can leave a variable unused, so it is checked")
+	}
 	if editMayNotCompile(mutator.UnwrapError) {
 		t.Error("a format verb is a string's content, so it is not checked")
+	}
+	if editMayNotCompile(mutator.BreakRange) {
+		t.Error("a break that ends a range body always compiles, so it is not checked")
 	}
 }

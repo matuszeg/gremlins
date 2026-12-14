@@ -88,4 +88,6 @@ type MutatorType struct {
 	RemoveSelfAssignments    int `json:"remove_self_assignments,omitempty"`
 	ReturnBool               int `json:"return_bool,omitempty"`
 	UnwrapError              int `json:"unwrap_error,omitempty"`
+	SkipLoop                 int `json:"skip_loop,omitempty"`
+	BreakRange               int `json:"break_range,omitempty"`
 }

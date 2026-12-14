@@ -66,6 +66,8 @@ nav:
           - usage/mutations/remove_self_assignments.md
           - usage/mutations/return_bool.md
           - usage/mutations/unwrap_error.md
+          - usage/mutations/skip_loop.md
+          - usage/mutations/break_range.md
       - Continuous integration:
           - usage/ci/github-action.md
           - usage/ci/docker.md

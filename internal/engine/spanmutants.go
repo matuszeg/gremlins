@@ -33,6 +33,26 @@ type spanMutation struct {
 	mt    mutator.Type
 	start token.Pos
 	end   token.Pos
+	// at, when set, is where the mutant is reported and whose coverage
+	// decides it, in place of the span: an inserted break is about the body
+	// it ends having run.
+	at token.Pos
+}
+
+func (s spanMutation) reportedAt() token.Pos {
+	if s.at.IsValid() {
+		return s.at
+	}
+
+	return s.start
+}
+
+func (s spanMutation) reportedEnd() token.Pos {
+	if s.at.IsValid() {
+		return s.at
+	}
+
+	return s.end
 }
 
 // spanFinder finds the span mutants of one file.
@@ -71,6 +91,10 @@ func (f spanFinder) mutations(node ast.Node) []spanMutation {
 		return boolReturns(n.Type, n.Body)
 	case *ast.CallExpr:
 		return f.wrapVerbs(n)
+	case *ast.ForStmt:
+		return falseCondition(n)
+	case *ast.RangeStmt:
+		return breakAfterFirst(n)
 	default:
 		return nil
 	}
@@ -142,7 +166,7 @@ func boolReturns(fn *ast.FuncType, body *ast.BlockStmt) []spanMutation {
 				return false
 			}
 			expr := n.Results[0]
-			for _, constant := range []string{"true", "false"} {
+			for _, constant := range []string{"true", falseLiteral} {
 				if id, ok := expr.(*ast.Ident); ok && id.Name == constant {
 					continue
 				}
@@ -169,4 +193,56 @@ func returnsOneBool(fn *ast.FuncType) bool {
 	id, ok := fn.Results.List[0].Type.(*ast.Ident)
 
 	return ok && id.Name == "bool"
+}
+
+const falseLiteral = "false"
+
+// falseCondition makes a for loop's condition false, so its body never runs.
+func falseCondition(loop *ast.ForStmt) []spanMutation {
+	if loop.Cond == nil {
+		return nil
+	}
+	if id, ok := loop.Cond.(*ast.Ident); ok && id.Name == falseLiteral {
+		return nil
+	}
+
+	return []spanMutation{{mt: mutator.SkipLoop, start: loop.Cond.Pos(), end: loop.Cond.End(), text: falseLiteral}}
+}
+
+// breakAfterFirst ends a range loop's body with a break, so it handles only
+// the first element. It is reported at the body's first statement, whose
+// coverage says the body ran. A body that already ends by leaving the
+// iteration gains nothing.
+func breakAfterFirst(loop *ast.RangeStmt) []spanMutation {
+	body := loop.Body.List
+	if len(body) == 0 {
+		return nil
+	}
+	if leaves(body[len(body)-1]) {
+		return nil
+	}
+	// Semicolons, so the break stands as its own statement wherever the
+	// closing brace sits.
+	rbrace := loop.Body.Rbrace
+
+	return []spanMutation{{mt: mutator.BreakRange, start: rbrace, end: rbrace, text: ";break;", at: body[0].Pos()}}
+}
+
+// leaves reports whether stmt ends the iteration it closes: a return, a
+// branch or a panic.
+func leaves(stmt ast.Stmt) bool {
+	switch s := stmt.(type) {
+	case *ast.ReturnStmt, *ast.BranchStmt:
+		return true
+	case *ast.ExprStmt:
+		call, ok := s.X.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		id, ok := call.Fun.(*ast.Ident)
+
+		return ok && id.Name == "panic"
+	default:
+		return false
+	}
 }

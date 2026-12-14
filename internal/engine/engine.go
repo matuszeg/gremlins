@@ -404,7 +404,7 @@ func (mu *Engine) findSpanMutation(fileName string, set *token.FileSet, file *as
 	}
 	tm := newSpanMutant(mu.pkgName(fileName), set, file, span)
 	mu.emit(tm, evaluated, reasons, directives, ids, func(status mutator.Status) bool {
-		return mu.viableEdit(status, span.mt, tm.Position(), tm.EndPosition(), span.text)
+		return mu.viableEdit(status, span.mt, set.Position(span.start), set.Position(span.end), span.text)
 	})
 }
 
@@ -457,10 +457,11 @@ func (mu *Engine) viable(status mutator.Status, pos token.Position, tok token.To
 }
 
 // editMayNotCompile reports whether a span edit of type mt can leave its
-// package illegal: a returned expression made a constant can leave a variable
-// or an import unused, while a format verb is only a string's content.
+// package illegal: a returned expression or a loop condition made a constant
+// can leave a variable or an import unused, while a format verb is only a
+// string's content and a break that ends a range body always compiles.
 func editMayNotCompile(mt mutator.Type) bool {
-	return mt != mutator.UnwrapError
+	return mt == mutator.ReturnBool || mt == mutator.SkipLoop
 }
 
 // mayNotCompile reports whether mt can turn tok into code the compiler rejects:
@@ -478,7 +479,7 @@ func mayNotCompile(mt mutator.Type, tok token.Token) bool {
 		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
 	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
 		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives,
-		mutator.ReturnBool, mutator.UnwrapError:
+		mutator.ReturnBool, mutator.UnwrapError, mutator.SkipLoop, mutator.BreakRange:
 		return false
 	}
 

@@ -193,6 +193,10 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.ReturnBool++
 	case mutator.UnwrapError:
 		rep.mutatorStatistics.UnwrapError++
+	case mutator.SkipLoop:
+		rep.mutatorStatistics.SkipLoop++
+	case mutator.BreakRange:
+		rep.mutatorStatistics.BreakRange++
 	}
 }
 

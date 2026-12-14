@@ -27,6 +27,8 @@ Each _mutant type_ can be enabled or disabled, and only a subset of mutations is
 | [REMOVE_SELF_ASSIGNMENTS ](remove_self_assignments.md) |   YES   |
 | [RETURN BOOL](return_bool.md)                          |  FALSE  |
 | [UNWRAP ERROR](unwrap_error.md)                        |  FALSE  |
+| [SKIP LOOP](skip_loop.md)                              |  FALSE  |
+| [BREAK RANGE](break_range.md)                          |  FALSE  |
 
 ## Mutants Gremlins does not generate
 

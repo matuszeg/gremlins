@@ -71,14 +71,14 @@ func NewTokenMutant(pkg string, set *token.FileSet, file *ast.File, node *NodeTo
 	}
 }
 
-// newSpanMutant initialises a TokenMutator that applies span: it is reported
-// at the span's start, and its end is the span's end.
+// newSpanMutant initialises a TokenMutator that applies span, reported where
+// the span says.
 func newSpanMutant(pkg string, set *token.FileSet, file *ast.File, span spanMutation) *TokenMutator {
 	return &TokenMutator{
 		pkg:        pkg,
 		fs:         set,
 		file:       file,
-		tokenNode:  &NodeToken{TokPos: span.start, TokEnd: span.end},
+		tokenNode:  &NodeToken{TokPos: span.reportedAt(), TokEnd: span.reportedEnd()},
 		span:       &span,
 		mutantType: span.mt,
 	}
@@ -189,6 +189,8 @@ func (m *TokenMutator) Apply(dir string) (string, error) {
 func (m *TokenMutator) swappedSource(src []byte) []byte {
 	start, end := m.Position().Offset, m.EndPosition().Offset
 	if m.span != nil {
+		start, end = m.fs.Position(m.span.start).Offset, m.fs.Position(m.span.end).Offset
+
 		return slices.Concat(src[:start], []byte(m.span.text), src[end:])
 	}
 	mutated := tokenMutations[m.Type()][m.tokenNode.Tok()].String()

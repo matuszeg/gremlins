@@ -114,6 +114,16 @@ Enables/disables the [ARITHMETIC BASE](../../mutations/arithmetic_base.md) mutan
 gremlins unleash --arithmetic-base=false
 ```
 
+### Break range
+
+:material-flag: `--break-range` · :material-sign-direction: Default: `false`
+
+Enables/disables the [BREAK RANGE](../../mutations/break_range.md) mutant type.
+
+```shell
+gremlins unleash --break-range
+```
+
 ### Cache dir
 
 :material-flag: `--cache-dir` · :material-sign-direction: Default: `""` (no cache)
@@ -836,6 +846,16 @@ mutant that really hangs times out twice, so each one costs a second timeout.
 
 ```shell
 gremlins unleash --retry-timed-out
+```
+
+### Skip loop
+
+:material-flag: `--skip-loop` · :material-sign-direction: Default: `false`
+
+Enables/disables the [SKIP LOOP](../../mutations/skip_loop.md) mutant type.
+
+```shell
+gremlins unleash --skip-loop
 ```
 
 ### Tags
