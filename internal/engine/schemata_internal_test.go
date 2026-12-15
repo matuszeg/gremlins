@@ -81,7 +81,7 @@ func TestSchemaFakeBinary(_ *testing.T) {
 	}
 	// Only the mutant the executors below run, id 7, is reached, and only
 	// with the build's overlay when the test asks for it.
-	overlayOK := os.Getenv("GREMLINS_FAKE_OVERLAY") == "" || strings.Contains(os.Getenv("GOFLAGS"), "overlay.json")
+	overlayOK := os.Getenv("GREMLINS_FAKE_OVERLAY") == "" || strings.HasSuffix(lastOverlay(os.Getenv("GOFLAGS")), "overlay.json")
 	wd, _ := os.Getwd()
 	inB := !strings.Contains(mode, "-in-b") || filepath.Base(wd) == "b"
 	mode = strings.Replace(mode, "-in-b", "", 1)
@@ -113,6 +113,19 @@ func TestSchemaFakeBinary(_ *testing.T) {
 		time.Sleep(time.Minute)
 	}
 	os.Exit(3)
+}
+
+// lastOverlay is the overlay the go command uses from flags: the last one, so
+// that an overlay inherited from the environment doesn't count.
+func lastOverlay(flags string) string {
+	var path string
+	for f := range strings.FieldsSeq(flags) {
+		if v, ok := strings.CutPrefix(f, "-overlay="); ok {
+			path = v
+		}
+	}
+
+	return path
 }
 
 // fakeSchemaBinary runs the test binary as the schema binary, recording the

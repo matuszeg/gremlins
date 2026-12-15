@@ -773,3 +773,31 @@ func TestAnInputEditedDuringTheRunIsNotStored(t *testing.T) {
 		t.Fatalf("an input edited during the run was stored: %v %v", stored, err)
 	}
 }
+
+func TestPathFormsResolvesALinkOnTheWay(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real")
+	if err := os.Mkdir(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, target, "f.txt", "")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"f.txt", "missing.txt"} {
+		got := pathForms(filepath.Join(link, name))
+		want := []string{filepath.Join(link, name), filepath.Join(resolved, name)}
+		if !slices.Equal(got, want) {
+			t.Errorf("pathForms(link/%s) = %v, want %v", name, got, want)
+		}
+	}
+	plain := filepath.Join(resolved, "f.txt")
+	if got := pathForms(plain); !slices.Equal(got, []string{plain}) {
+		t.Errorf("pathForms(%s) = %v, want the path alone", plain, got)
+	}
+}

@@ -838,6 +838,8 @@ once, so that every mutant is in the code behind a switch, builds each test
 binary once, and runs that binary once per mutant with only that mutant
 switched on. On a module whose tests take long to build, most of a run's time
 goes away.
+[Mutant schemata](schemata.md) explains the technique, the sites it can't
+place yet and how its results compare with the default runner.
 
 The binaries run in the module's own package directories, as `go test` runs
 them, so tests that read their testdata see what they always see. A mutant
