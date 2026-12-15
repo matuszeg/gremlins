@@ -316,8 +316,10 @@ func TestBinaryEnvStripsTheInheritedMutant(t *testing.T) {
 	t.Setenv("GREMLINS_REACHED", "/r")
 	t.Setenv("GOFLAGS", "")
 	env := binaryEnv("/w", "/d", "/o.json")
+	// Only the two variables a schema binary reads: whoever runs the tests may
+	// set others, such as GREMLINS_CACHE_DIR.
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "GREMLINS_") {
+		if strings.HasPrefix(kv, "GREMLINS_MUTANT=") || strings.HasPrefix(kv, "GREMLINS_REACHED=") {
 			t.Errorf("binaryEnv kept %s", kv)
 		}
 	}
