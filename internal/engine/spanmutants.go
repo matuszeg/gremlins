@@ -19,6 +19,7 @@ package engine
 import (
 	"go/ast"
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,6 +38,19 @@ type spanMutation struct {
 	// decides it, in place of the span: an inserted break is about the body
 	// it ends having run.
 	at token.Pos
+	// more are further edits of the same mutant, none overlapping another.
+	more []spanEdit
+}
+
+// spanEdit replaces the source from start to end with text.
+type spanEdit struct {
+	text       string
+	start, end token.Pos
+}
+
+// edits is every edit of the mutant, the span's own first.
+func (s spanMutation) edits() []spanEdit {
+	return append([]spanEdit{{text: s.text, start: s.start, end: s.end}}, s.more...)
 }
 
 func (s spanMutation) reportedAt() token.Pos {
@@ -57,13 +71,30 @@ func (s spanMutation) reportedEnd() token.Pos {
 
 // spanFinder finds the span mutants of one file.
 type spanFinder struct {
+	// labels names the label of each labelled range loop.
+	labels map[*ast.RangeStmt]string
+	// names holds every identifier and label of the file, for a label the
+	// mutant adds to be new.
+	names map[string]bool
 	// fmtName is the name the file imports fmt under, empty when it can't
 	// call fmt.Errorf by a qualified name.
 	fmtName string
 }
 
 func newSpanFinder(file *ast.File) spanFinder {
-	var f spanFinder
+	f := spanFinder{labels: map[*ast.RangeStmt]string{}, names: map[string]bool{}}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			f.names[n.Name] = true
+		case *ast.LabeledStmt:
+			if loop, ok := n.Stmt.(*ast.RangeStmt); ok {
+				f.labels[loop] = n.Label.Name
+			}
+		}
+
+		return true
+	})
 	for _, imp := range file.Imports {
 		if path, _ := strconv.Unquote(imp.Path.Value); path != "fmt" {
 			continue
@@ -94,7 +125,7 @@ func (f spanFinder) mutations(node ast.Node) []spanMutation {
 	case *ast.ForStmt:
 		return falseCondition(n)
 	case *ast.RangeStmt:
-		return breakAfterFirst(n)
+		return f.breakAfterFirst(n)
 	default:
 		return nil
 	}
@@ -209,23 +240,107 @@ func falseCondition(loop *ast.ForStmt) []spanMutation {
 	return []spanMutation{{mt: mutator.SkipLoop, start: loop.Cond.Pos(), end: loop.Cond.End(), text: falseLiteral}}
 }
 
-// breakAfterFirst ends a range loop's body with a break, so it handles only
-// the first element. It is reported at the body's first statement, whose
-// coverage says the body ran. A body that already ends by leaving the
-// iteration gains nothing.
-func breakAfterFirst(loop *ast.RangeStmt) []spanMutation {
+// breakAfterFirst makes a range loop stop after its first element on every
+// path: a break ends its body, and each continue that would start the next
+// element becomes a break. A continue inside a switch or select needs the
+// loop's label to break it, so the mutant gives the loop one if it has none.
+// It is reported at the body's first statement, whose coverage says the body
+// ran. A loop it would not change, empty or ending by leaving with no
+// continue of its own, has no mutant.
+func (f spanFinder) breakAfterFirst(loop *ast.RangeStmt) []spanMutation {
 	body := loop.Body.List
 	if len(body) == 0 {
 		return nil
 	}
-	if leaves(body[len(body)-1]) {
-		return nil
+	label := f.labels[loop]
+	var edits []spanEdit
+	var needLabel []*ast.BranchStmt
+	for _, c := range loopContinues(loop.Body, label) {
+		switch {
+		case c.Label != nil:
+			edits = append(edits, spanEdit{start: c.Pos(), end: c.End(), text: "break " + label})
+		case c.inSwitch:
+			needLabel = append(needLabel, c.BranchStmt)
+		default:
+			edits = append(edits, spanEdit{start: c.Pos(), end: c.End(), text: "break"})
+		}
+	}
+	if len(needLabel) > 0 && label == "" {
+		label = f.newLabel()
+		edits = append(edits, spanEdit{start: loop.For, end: loop.For, text: label + ": "})
+	}
+	for _, c := range needLabel {
+		edits = append(edits, spanEdit{start: c.Pos(), end: c.End(), text: "break " + label})
 	}
 	// Semicolons, so the break stands as its own statement wherever the
 	// closing brace sits.
-	rbrace := loop.Body.Rbrace
+	if !leaves(body[len(body)-1]) {
+		edits = append([]spanEdit{{start: loop.Body.Rbrace, end: loop.Body.Rbrace, text: ";break;"}}, edits...)
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	slices.SortFunc(edits, func(a, b spanEdit) int { return int(a.start) - int(b.start) })
 
-	return []spanMutation{{mt: mutator.BreakRange, start: rbrace, end: rbrace, text: ";break;", at: body[0].Pos()}}
+	return []spanMutation{{
+		mt: mutator.BreakRange, start: edits[0].start, end: edits[0].end, text: edits[0].text,
+		more: edits[1:], at: body[0].Pos(),
+	}}
+}
+
+// loopContinue is a continue that starts a loop's next iteration, and whether
+// it stands inside a switch or select of the loop's body.
+type loopContinue struct {
+	*ast.BranchStmt
+	inSwitch bool
+}
+
+// loopContinues returns the continues in body that continue its loop: those
+// with its label, and those with none outside a nested loop. A function
+// literal's continues are its own.
+func loopContinues(body *ast.BlockStmt, label string) []loopContinue {
+	var out []loopContinue
+	var walk func(n ast.Node, inLoop, inSwitch bool)
+	walk = func(n ast.Node, inLoop, inSwitch bool) {
+		ast.Inspect(n, func(c ast.Node) bool {
+			if c == n {
+				return true
+			}
+			switch c := c.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ForStmt, *ast.RangeStmt:
+				walk(c, true, inSwitch)
+
+				return false
+			case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+				walk(c, inLoop, true)
+
+				return false
+			case *ast.BranchStmt:
+				ours := c.Label == nil && !inLoop || c.Label != nil && label != "" && c.Label.Name == label
+				if c.Tok == token.CONTINUE && ours {
+					out = append(out, loopContinue{BranchStmt: c, inSwitch: inSwitch})
+				}
+			}
+
+			return true
+		})
+	}
+	walk(body, false, false)
+
+	return out
+}
+
+// newLabel returns a label no name of the file has, and takes it.
+func (f spanFinder) newLabel() string {
+	name := "gremlinsRange"
+	for n := 2; f.names[name]; n++ {
+		name = "gremlinsRange" + strconv.Itoa(n)
+	}
+	f.names[name] = true
+
+	return name
 }
 
 // leaves reports whether stmt ends the iteration it closes: a return, a

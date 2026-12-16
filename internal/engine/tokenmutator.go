@@ -178,7 +178,7 @@ func (m *TokenMutator) Apply(dir string) (string, error) {
 	}
 
 	mutated := filepath.Join(dir, filepath.Base(filename))
-	if err := os.WriteFile(mutated, payload, 0o600); err != nil {
+	if err := os.WriteFile(mutated, payload, 0o600); err != nil { //nolint:gosec // G703: the worker's own directory and the file's own name
 		return "", err
 	}
 
@@ -189,9 +189,14 @@ func (m *TokenMutator) Apply(dir string) (string, error) {
 func (m *TokenMutator) swappedSource(src []byte) []byte {
 	start, end := m.Position().Offset, m.EndPosition().Offset
 	if m.span != nil {
-		start, end = m.fs.Position(m.span.start).Offset, m.fs.Position(m.span.end).Offset
+		// From the last edit back, so that each edit's offsets still hold.
+		edits := m.span.edits()
+		for i := len(edits) - 1; i >= 0; i-- {
+			start, end = m.fs.Position(edits[i].start).Offset, m.fs.Position(edits[i].end).Offset
+			src = slices.Concat(src[:start], []byte(edits[i].text), src[end:])
+		}
 
-		return slices.Concat(src[:start], []byte(m.span.text), src[end:])
+		return src
 	}
 	mutated := tokenMutations[m.Type()][m.tokenNode.Tok()].String()
 

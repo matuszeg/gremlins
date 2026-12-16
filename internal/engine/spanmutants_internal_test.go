@@ -22,8 +22,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -42,8 +44,12 @@ func spansIn(t *testing.T, src string) []string {
 	finder := newSpanFinder(file)
 	ast.Inspect(file, func(n ast.Node) bool {
 		for _, s := range finder.mutations(n) {
-			from, to := set.Position(s.start).Offset, set.Position(s.end).Offset
-			got = append(got, fmt.Sprintf("%s %q -> %q", s.mt, src[from:to], s.text))
+			var edits []string
+			for _, e := range s.edits() {
+				from, to := set.Position(e.start).Offset, set.Position(e.end).Offset
+				edits = append(edits, fmt.Sprintf("%q -> %q", src[from:to], e.text))
+			}
+			got = append(got, fmt.Sprintf("%s %s", s.mt, strings.Join(edits, ", ")))
 		}
 
 		return true
@@ -297,9 +303,38 @@ func TestLoopMutants(t *testing.T) {
 			src:  "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\ts += x\n\t}\n\treturn\n}\n",
 			want: []string{`BREAK_RANGE "" -> ";break;"`},
 		},
-		"a range body that already leaves, or is empty, is left": {
+		"a range body that already leaves the loop, or is empty, is left": {
 			src: "package a\n\nfunc F(xs []int) int {\n\tfor range xs {\n\t}\n\tfor _, x := range xs {\n\t\treturn x\n\t}\n" +
-				"\tfor range xs {\n\t\tcontinue\n\t}\n\tfor range xs {\n\t\tbreak\n\t}\n\tfor range xs {\n\t\tpanic(1)\n\t}\n\treturn 0\n}\n",
+				"\tfor range xs {\n\t\tbreak\n\t}\n\tfor range xs {\n\t\tpanic(1)\n\t}\n\treturn 0\n}\n",
+		},
+		// The loop stops after its first element on every path: a continue
+		// of its own becomes a break.
+		"a continue of the loop becomes a break": {
+			src:  "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\tif x < 0 {\n\t\t\tcontinue\n\t\t}\n\t\ts += x\n\t}\n\treturn\n}\n",
+			want: []string{`BREAK_RANGE "continue" -> "break", "" -> ";break;"`},
+		},
+		"a body ending in continue gets no break of its own": {
+			src:  "package a\n\nfunc F(xs []int, f func(int)) {\n\tfor _, x := range xs {\n\t\tf(x)\n\t\tcontinue\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "continue" -> "break"`},
+		},
+		"a continue in a switch breaks the loop by a new label": {
+			src:  "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\tswitch x {\n\t\tcase 0:\n\t\t\tcontinue\n\t\t}\n\t\ts += x\n\t}\n\treturn\n}\n",
+			want: []string{`BREAK_RANGE "" -> "gremlinsRange: ", "continue" -> "break gremlinsRange", "" -> ";break;"`},
+		},
+		"a new label is one the file does not use": {
+			src:  "package a\n\nvar gremlinsRange int\n\nfunc F(xs []int, c chan int) {\n\tfor range xs {\n\t\tselect {\n\t\tcase <-c:\n\t\t\tcontinue\n\t\t}\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "" -> "gremlinsRange2: ", "continue" -> "break gremlinsRange2", "" -> ";break;"`},
+		},
+		"a labelled loop keeps its label, and its continues from nested loops": {
+			src: "package a\n\nfunc F(xss [][]int) (s int) {\nouter:\n\tfor _, xs := range xss {\n\t\tfor _, x := range xs {\n\t\t\tif x < 0 {\n\t\t\t\tcontinue outer\n\t\t\t}\n\t\t\tif x == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\ts += x\n\t\t}\n\t\tswitch {\n\t\tcase s > 9:\n\t\t\tcontinue\n\t\t}\n\t}\n\treturn\n}\n",
+			want: []string{
+				`BREAK_RANGE "continue outer" -> "break outer", "continue" -> "break outer", "" -> ";break;"`,
+				`BREAK_RANGE "continue" -> "break", "" -> ";break;"`,
+			},
+		},
+		"a function literal's continue is its own": {
+			src:  "package a\n\nfunc F(xs []int) {\n\tfor range xs {\n\t\tfunc() {\n\t\t\tfor range xs {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}()\n\t\treturn\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "continue" -> "break"`},
 		},
 		"a range body that ends in another call": {
 			src:  "package a\n\nfunc F(xs []int, f func(int)) {\n\tfor _, x := range xs {\n\t\tf(x)\n\t}\n}\n",
@@ -354,5 +389,54 @@ func TestBreakRangeIsReportedAtTheBodyAndBreaksTheLoop(t *testing.T) {
 	}
 	if pos, end := m.Position(), m.EndPosition(); pos.Line != 5 || pos.Column != 3 || end != pos {
 		t.Errorf("reported at %s to %s, want 5:3 for both", pos, end)
+	}
+}
+
+// TestBreakRangeAppliesEveryEditAndCompiles applies a BREAK_RANGE mutant that
+// labels its loop and turns continues into breaks, and type-checks the result:
+// a continue inside a select can only leave the loop by a labelled break.
+func TestBreakRangeAppliesEveryEditAndCompiles(t *testing.T) {
+	t.Parallel()
+	const src = "package a\n\nfunc F(xs []int, c chan int) (s int) {\n\tfor _, x := range xs {\n\t\tselect {\n\t\tcase <-c:\n\t\t\tcontinue\n\t\tdefault:\n\t\t}\n\t\tif x < 0 {\n\t\t\tcontinue\n\t\t}\n\t\ts += x\n\t}\n\treturn\n}\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := token.NewFileSet()
+	file, err := parser.ParseFile(set, "a.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spans []spanMutation
+	finder := newSpanFinder(file)
+	ast.Inspect(file, func(n ast.Node) bool {
+		spans = append(spans, finder.mutations(n)...)
+
+		return true
+	})
+	if len(spans) != 1 {
+		t.Fatalf("got %d mutants, want 1", len(spans))
+	}
+	m := newSpanMutant("example.com/a", set, file, spans[0])
+	m.SetWorkdir(dir)
+	out := t.TempDir()
+	if _, err := m.Apply(out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(out, "a.go")) //nolint:gosec // the test's own directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "package a\n\nfunc F(xs []int, c chan int) (s int) {\n\tgremlinsRange: for _, x := range xs {\n\t\tselect {\n\t\tcase <-c:\n\t\t\tbreak gremlinsRange\n\t\tdefault:\n\t\t}\n\t\tif x < 0 {\n\t\t\tbreak\n\t\t}\n\t\ts += x\n\t;break;}\n\treturn\n}\n"
+	if string(got) != want {
+		t.Errorf("mutated file:\n%s\nwant:\n%s", got, want)
+	}
+	mset := token.NewFileSet()
+	f, err := parser.ParseFile(mset, "a.go", got, 0)
+	if err != nil {
+		t.Fatalf("the mutated file does not parse: %v", err)
+	}
+	if _, err := (&types.Config{}).Check("a", mset, []*ast.File{f}, nil); err != nil {
+		t.Errorf("the mutated file does not type-check: %v", err)
 	}
 }
