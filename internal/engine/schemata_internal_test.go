@@ -97,6 +97,10 @@ func TestSchemaFakeBinary(_ *testing.T) {
 	case "timeout":
 		_, _ = fmt.Fprintln(os.Stdout, "panic: test timed out after 1s")
 		os.Exit(2)
+	case "badid":
+		// What the schema's init prints for a GREMLINS_MUTANT it refuses.
+		_, _ = fmt.Fprintln(os.Stderr, "panic: "+schemata.BadMutantPanic+`"x" is not a mutant ID`)
+		os.Exit(2)
 	case "orphan":
 		// Leaves a child holding the output open, and passes.
 		child := exec.Command(os.Args[0], "-test.run=^TestSchemaFakeBinary$") //nolint:gosec // the test binary itself
@@ -208,16 +212,19 @@ func TestSchemaRunVerdicts(t *testing.T) {
 	testCases := map[string]struct {
 		mode      string
 		want      mutator.Status
+		reason    mutator.Reason
 		noVerdict bool
 	}{
 		"a pass that reached the site lived":              {mode: "pass-reach", want: mutator.Lived},
 		"a pass that never reached the site":              {mode: "pass", want: mutator.NotCovered},
 		"a failure that reached the site killed":          {mode: "fail-reach", want: mutator.Killed},
-		"a failure without reach is a broken test":        {mode: "fail", want: mutator.Errored},
-		"the binary's own timeout is RUN TIMED OUT":       {mode: "timeout-reach", want: mutator.RunTimedOut},
+		"a failure without reach is a broken test":        {mode: "fail", want: mutator.Errored, reason: mutator.ReasonNoFailingTest},
+		"the binary's own timeout is RUN TIMED OUT":       {mode: "timeout-reach", want: mutator.RunTimedOut, reason: mutator.ReasonTimeout},
 		"an exit code no test gives is still a kill":      {mode: "other-reach", want: mutator.Killed},
-		"a binary ended by a signal reached no verdict":   {mode: "signal", want: mutator.Errored, noVerdict: true},
+		"a binary ended by a signal reached no verdict":   {mode: "signal", want: mutator.Errored, noVerdict: true, reason: mutator.ReasonSignal},
 		"a pass whose child holds the output still lived": {mode: "orphan-reach", want: mutator.Lived},
+		"a refused mutant ID is no kill":                  {mode: "badid-reach", want: mutator.Errored, noVerdict: true, reason: mutator.ReasonStartFailed},
+		"a refused mutant ID without reach is no kill":    {mode: "badid", want: mutator.Errored, noVerdict: true, reason: mutator.ReasonStartFailed},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
@@ -229,8 +236,9 @@ func TestSchemaRunVerdicts(t *testing.T) {
 			s, _ := newTestSchemaExecutor(t, fake)
 			reach := filepath.Join(t.TempDir(), "reached")
 			got := s.runOne(reach, "", nil, binaryRun{pkg: "example.com/a", bin: "a.test", dir: t.TempDir()})
-			if got.status != tc.want || got.noVerdict != tc.noVerdict {
-				t.Errorf("got %s (no verdict %v), want %s (no verdict %v)", got.status, got.noVerdict, tc.want, tc.noVerdict)
+			if got.status != tc.want || got.noVerdict != tc.noVerdict || got.outcome.Reason != tc.reason {
+				t.Errorf("got %s (no verdict %v, reason %q), want %s (no verdict %v, reason %q)",
+					got.status, got.noVerdict, got.outcome.Reason, tc.want, tc.noVerdict, tc.reason)
 			}
 		})
 	}
@@ -342,8 +350,12 @@ func TestBinaryEnvStripsTheInheritedMutant(t *testing.T) {
 }
 
 func TestCombineRuns(t *testing.T) {
-	r := func(s mutator.Status) runResult { return runResult{status: s} }
-	noVerdict := runResult{status: mutator.Errored, noVerdict: true}
+	// Each run's outcome names its status, so the test can tell whose it got.
+	r := func(s mutator.Status) runResult {
+		return runResult{status: s, outcome: mutator.Outcome{Reason: mutator.Reason(s.String())}}
+	}
+	noVerdict := r(mutator.Errored)
+	noVerdict.noVerdict = true
 	testCases := map[string]struct {
 		runs []runResult
 		want mutator.Status
@@ -359,8 +371,13 @@ func TestCombineRuns(t *testing.T) {
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
-			if got := combineRuns(tc.runs); got != tc.want {
+			got, outcome := combineRuns(tc.runs)
+			if got != tc.want {
 				t.Errorf("got %s, want %s", got, tc.want)
+			}
+			// The outcome is the chosen run's own.
+			if want := mutator.Reason(got.String()); len(tc.runs) > 0 && outcome.Reason != want {
+				t.Errorf("got the outcome %q, want the %s run's", outcome.Reason, got)
 			}
 		})
 	}

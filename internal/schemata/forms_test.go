@@ -99,6 +99,8 @@ func TestNewRewriter(t *testing.T) {
 		"add_multiline":   {src: "func f(a, b int) int {\n\treturn a +\n\t\tb\n}", tok: token.ADD, muts: []mutator.Type{ab}, want: "_zzADD(1, a,\n\t\tb)"},
 		"mul_paren":       {src: "func f(a, b, c int) int { return (a + b) * c }", tok: token.MUL, muts: []mutator.Type{ab}, want: "_zzMUL(1, (a + b), c)"},
 		"quo":             {src: "func f(a, b float64) float64 { return a / b }", tok: token.QUO, muts: []mutator.Type{ab}, want: "_zzQUO(1, a, b)"},
+		"add_complex":     {src: "func f(a, b complex64) complex64 { return a + b }", tok: token.ADD, muts: []mutator.Type{ab}, want: "_zzADD(1, a, b)"},
+		"neg_complex":     {src: "type c complex128\nfunc f(x c) c { return -x }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzNEG(1, 0, x)"},
 		"rem":             {src: "func f(a, b uint) uint { return a % b }", tok: token.REM, muts: []mutator.Type{ab}, want: "_zzREM(1, a, b)"},
 		"neg":             {src: "func f(x int) int { return -x }", tok: token.SUB, muts: []mutator.Type{ab, in}, want: "_zzNEG(1, 2, x)"},
 		"neg_unsigned":    {src: "func f(x uint) uint { return - x }", tok: token.SUB, muts: []mutator.Type{in}, want: "_zzNEG(0, 1, x)"},
@@ -113,7 +115,7 @@ func TestNewRewriter(t *testing.T) {
 		"inc_generic_s":   {src: "func f[S ~[]E, E ~int](s S) { s[0]++ }", tok: token.INC, muts: []mutator.Type{id}, want: "_zzIncDec(1, &s[0], true)"},
 		"string_add":      {src: "func f(a, b string) string { return a + b }", tok: token.ADD, muts: []mutator.Type{ab}},
 		"generic_str_add": {src: "func f[T ~int | ~string](a, b T) T { return a + b }", tok: token.ADD, muts: []mutator.Type{ab}},
-		"generic_mul_num": {src: "func f[T ~int | ~float64](a, b T) T { return a * b }", tok: token.MUL, muts: []mutator.Type{ab}, want: "_zzMUL(1, a, b)"},
+		"generic_mul_num": {src: "func f[T ~int | ~float64](a, b T) T { return a * b }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
 		"const_binary":    {src: "const c = 2\nfunc f() int { return c * 3 }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "constant *"},
 		"const_unary":     {src: "func f(x int) int { return x * -1 }", tok: token.SUB, muts: []mutator.Type{ab, in}, refusal: "constant -"},
 		// A helper returns plain bool: a named bool context converts it to the
@@ -162,7 +164,49 @@ func TestNewRewriter(t *testing.T) {
 		"tok_mismatch":                {src: "func f(a, b int) bool { return a < b }", tok: token.LSS, siteTok: token.GTR, muts: []mutator.Type{cn}},
 		"assign_operand_no_type":      {src: "func f(a, b int) { a += b }", tok: token.ADD_ASSIGN, muts: []mutator.Type{mutator.InvertAssignments}, untype: "b", refusal: "without type information"},
 		"assign_stmt":                 {src: "func f(a int) { a += 1 }", tok: token.ADD_ASSIGN, muts: []mutator.Type{mutator.InvertAssignments}, want: "switch _zzActive { case 1: _zzReached(); a -= 1; default: a += 1 }"},
-		"nested_outer":                {src: "func f(a, b, c int) bool { return a+b < c }", tok: token.LSS, muts: []mutator.Type{cb}, want: "_zzLSS(1, 0, a+b, c)"},
+		// The checker types 1<<n by its context; as a helper argument it
+		// would be int.
+		"sub_untyped_shift":       {src: "func f(n uint) uint64 { var m uint64 = 1<<n - 1; return m }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"quo_untyped_const_shift": {src: "const k = 1\nfunc f(n uint) uint8 { return k<<n / 3 }", tok: token.QUO, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"quo_qualified_shift":     {src: "import \"math\"\nfunc f(n uint) uint64 { return math.MaxInt8<<n / 3 }", tok: token.QUO, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"sub_untyped_sum_shift":   {src: "func f(n uint) uint64 { return (1<<n + 2) - 1 }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"sub_neg_const_shift":     {src: "func f(n uint) int64 { return -1<<n - 1 }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"neg_untyped_shift":       {src: "func f(n uint) int64 { return -(1 << n) }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "untyped without its context"},
+		"quo_field_shift":         {src: "type s struct{ k uint8 }\nfunc f(n uint, v s) uint8 { return v.k<<n / 3 }", tok: token.QUO, muts: []mutator.Type{ab}, want: "_zzQUO(1, v.k<<n, 3)"},
+		"quo_var_shift":           {src: "func f(n uint, k uint8) uint8 { return k<<n / 3 }", tok: token.QUO, muts: []mutator.Type{ab}, want: "_zzQUO(1, k<<n, 3)"},
+		"sub_xor_untyped_shift":   {src: "func f(n uint) uint64 { return ^(1 << n) - 1 }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"quo_typed_const_shift":   {src: "const k uint8 = 1\nfunc f(n uint) uint8 { return k<<n / 3 }", tok: token.QUO, muts: []mutator.Type{ab}, want: "_zzQUO(1, k<<n, 3)"},
+		"sub_shift_typed_right":   {src: "func f(n uint, x uint64) uint64 { return 1<<n - x }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, 1<<n, x)"},
+		"sub_sum_typed_inside":    {src: "func f(n uint, x uint64) uint64 { return (1<<n + x) - 1 }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, (1<<n + x), 1)"},
+		"neg_typed_operand":       {src: "func f(x int64) int64 { return -(x << 1) }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzNEG(1, 0, (x << 1))"},
+		// x*y + z may compile to one fused multiply-add, rounding once;
+		// through helpers it would round twice.
+		"add_float_of_mul":        {src: "func f(x, y, z float64) float64 { return x*y + z }", tok: token.ADD, muts: []mutator.Type{ab}, want: "_zzADD(1, x*y, z)"},
+		"sub_float_of_neg_mul":    {src: "func f(x, y, z float32) float32 { return z - -(x * y) }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, z, -(x * y))"},
+		"mul_in_float_add":        {src: "func f(x, y, z float64) float64 { return z + (x * y) }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point * outside a conversion"},
+		"mul_in_neg_in_float_sub": {src: "func f(x, y, z float64) float64 { return z - -(x * y) }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point * outside a conversion"},
+		"neg_float_of_mul":        {src: "func f(x, y float64) float64 { return -(x * y) }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "unary - of a floating-point *"},
+		"add_generic_float_mul":   {src: "func f[T ~int | ~float64](a, b, c T) T { return a*b + c }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
+		"add_complex_of_mul":      {src: "func f(a, b, c complex128) complex128 { return a*b + c }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
+		"mul_float_assign_op":     {src: "func f(x, y, z float64) float64 { z += x * y; return z }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
+		"mul_float_define":        {src: "func f(x, y, z float64) float64 { t := x * y; return t + z }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
+		"mul_float_converted":     {src: "func f(x, y, z float64) float64 { return float64((x * y)) + z }", tok: token.MUL, muts: []mutator.Type{ab}, want: "_zzMUL(1, x, y)"},
+		"mul_float_named_conv":    {src: "type t float32\nfunc f(x, y float32) t { return t(x * y) }", tok: token.MUL, muts: []mutator.Type{ab}, want: "_zzMUL(1, x, y)"},
+		"mul_float_call_arg":      {src: "func g(float64) float64 { return 0 }\nfunc f(x, y float64) float64 { return g(x * y) }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
+		"mul_int_generic":         {src: "func f[T ~int | ~uint](a, b T) T { return a * b }", tok: token.MUL, muts: []mutator.Type{ab}, want: "_zzMUL(1, a, b)"},
+		// min of untyped constants is an untyped constant; len has a type.
+		"sub_min_untyped":        {src: "func f(n uint) uint64 { var m uint64 = 1<<n - min(1, 2); return m }", tok: token.SUB, muts: []mutator.Type{ab}, refusal: "untyped without their context"},
+		"sub_complex_untyped":    {src: "func f(n uint) float64 { return real(1i) - imag(complex(1, 2)) * float64(n) }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, real(1i), imag(complex(1, 2)) * float64(n))"},
+		"sub_min_typed":          {src: "func f(n uint, k uint64) uint64 { return 1<<n - min(k, 2) }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, 1<<n, min(k, 2))"},
+		"sub_len_typed":          {src: "func f(n uint) int { return 1<<n - len(\"ab\") }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, 1<<n, len(\"ab\"))"},
+		"sub_method_call":        {src: "type s struct{}\nfunc (s) min(a, b int) int { return a }\nfunc f(n uint, v s) int { return 1<<n - v.min(1, 2) }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzSUB(1, 0, 1<<n, v.min(1, 2))"},
+		"add_float_converted":    {src: "func f(x, y, z float64) float64 { return float64(x*y) + z }", tok: token.ADD, muts: []mutator.Type{ab}, want: "_zzADD(1, float64(x*y), z)"},
+		"add_int_of_mul":         {src: "func f(x, y, z int) int { return x*y + z }", tok: token.ADD, muts: []mutator.Type{ab}, want: "_zzADD(1, x*y, z)"},
+		"add_generic_int_of_mul": {src: "func f[T ~int | ~uint](a, b, c T) T { return a*b + c }", tok: token.ADD, muts: []mutator.Type{ab}, want: "_zzADD(1, a*b, c)"},
+		"mul_float_in_quo":       {src: "func f(x, y, z float64) float64 { return x * y / z }", tok: token.MUL, muts: []mutator.Type{ab}, refusal: "floating-point *"},
+		"neg_float_alone":        {src: "func f(x, y float64) float64 { return -(x / y) }", tok: token.SUB, muts: []mutator.Type{ab}, want: "_zzNEG(1, 0, (x / y))"},
+		"add_in_array_len":       {src: "func f(rows [3][4]int, i int) int { var b [len(rows[i+1])]byte; return len(b) }", tok: token.ADD, muts: []mutator.Type{ab}, refusal: "inside a constant expression"},
+		"nested_outer":           {src: "func f(a, b, c int) bool { return a+b < c }", tok: token.LSS, muts: []mutator.Type{cb}, want: "_zzLSS(1, 0, a+b, c)"},
 	}
 	runRewriterCases(t, cases)
 }
@@ -208,6 +252,9 @@ func TestNewRewriterBitwiseLogical(t *testing.T) {
 		"shl_float_count":              {src: "func f(x int) int { return x << 2.0 }", tok: token.SHL, muts: []mutator.Type{ib}},
 		"shl_untyped_left_int64_ctx":   {src: "func f(n uint) int64 { var x int64 = 1 << n; return x }", tok: token.SHL, muts: []mutator.Type{ib}, want: "_zzSHL[int64](1, 1, n)"},
 		"shl_untyped_left_foreign_ctx": {src: "import \"time\"\nfunc f(n uint) time.Duration { return 1 << n }", tok: token.SHL, muts: []mutator.Type{ib}, refusal: "shift of an untyped constant in a time.Duration context"},
+		"shl_untyped_left_alias_ctx":   {src: "type w = uint64\nfunc f(n uint) w { return 1 << n }", tok: token.SHL, muts: []mutator.Type{ib}, want: "_zzSHL[uint64](1, 1, n)"},
+		"shl_untyped_left_shadowed":    {src: "func f(n uint) (r int64) { int64 := 1; _ = int64; r = 1 << n; return }", tok: token.SHL, muts: []mutator.Type{ib}, refusal: "int64 is shadowed"},
+		"shl_untyped_left_no_scopes":   {src: "func f(n uint) int64 { return 1 << n }", tok: token.SHL, muts: []mutator.Type{ib}, noScopes: true, refusal: "no Scopes"},
 		"shl_untyped_left_named_ctx":   {src: "type m uint16\nfunc f(n uint) m { return 1 << n }", tok: token.SHL, muts: []mutator.Type{ib}},
 		"land":                         {src: "func f(a, b bool) bool { return a && b }", tok: token.LAND, muts: []mutator.Type{il}, want: "_zzXor(1, _zzXor(1, a) && _zzXor(1, b))"},
 		"lor_multiline":                {src: "func f(a, b bool) bool {\n\treturn a ||\n\t\tb\n}", tok: token.LOR, muts: []mutator.Type{il}, want: "_zzXor(1, _zzXor(1, a) || _zzXor(1,\n\t\tb))"},
@@ -220,6 +267,7 @@ func TestNewRewriterBitwiseLogical(t *testing.T) {
 		"land_named_call":       {src: "type nb bool\nfunc g() nb { return true }\nfunc f(a nb) nb { return a && g() }", tok: token.LAND, muts: []mutator.Type{il}, want: "_zzXor(1, _zzXor(1, a) && _zzXor(1, g()))"},
 		"land_named_literal":    {src: "type nb bool\nfunc f(a nb) nb { return a && func() nb { return true }() == a }", tok: token.LAND, muts: []mutator.Type{il}},
 		"shl_count_no_type":     {src: "func f(a, b int) int { return a << b }", tok: token.SHL, muts: []mutator.Type{ib}, untype: "b", refusal: "without type information"},
+		"land_named_nested_lor": {src: "type nb bool\nfunc f(a, b, c nb) nb { return a && (b || c) }", tok: token.LAND, muts: []mutator.Type{il}, want: "_zzXor(1, _zzXor(1, a) && _zzXor(1, (b || c)))"},
 		"land_named_receive":    {src: "type nb bool\nfunc f(a nb, c chan nb) nb { return a && <-c }", tok: token.LAND, muts: []mutator.Type{il}, want: "_zzXor(1, _zzXor(1, a) && _zzXor(1, <-c))"},
 		"land_named_not_const":  {src: "type nb bool\nfunc f(a nb) nb { return a && !true }", tok: token.LAND, muts: []mutator.Type{il}, refusal: "may be untyped"},
 		"shl_wrong_mutator":     {src: "func f(a, b int) int { return a << b }", tok: token.SHL, muts: []mutator.Type{cn}, refusal: "no form"},
@@ -340,6 +388,31 @@ func TestMirrorConstraintsMatchTheHelpers(t *testing.T) {
 				t.Errorf("helper %s constrains %s, forms.go mirrors it as %s", tc.helper, got, tc.mirror)
 			}
 		})
+	}
+}
+
+// TestNewRewriterRefusesMutantIDZero refuses a site with a mutant whose ID
+// the helpers would read as "no mutant": it could never run.
+func TestNewRewriterRefusesMutantIDZero(t *testing.T) {
+	t.Parallel()
+	src := []byte("package p\n\nfunc f(a, b int) int { return a + b }\n")
+	fset := token.NewFileSet()
+	f, info := typeCheck(t, fset, "p.go", src)
+	var add ast.Node
+	ast.Inspect(f, func(n ast.Node) bool {
+		if b, ok := n.(*ast.BinaryExpr); ok {
+			add = b
+		}
+
+		return true
+	})
+	site := schemata.Site{Node: add, Tok: token.ADD, Muts: []schemata.Mutant{{ID: 0, Type: mutator.ArithmeticBase}}}
+	rw := schemata.NewRewriter(info, []*ast.File{f}, testPrefix, &schemata.HelperSet{})
+	_, err := rw(site, func(n ast.Node) string {
+		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	})
+	if !errors.Is(err, schemata.ErrUnsupported) || !strings.Contains(err.Error(), "IDs start at 1") {
+		t.Errorf("got %v, want ErrUnsupported naming the ID rule", err)
 	}
 }
 

@@ -117,8 +117,8 @@ func TestExecutorAppliesTheMutantThroughAnOverlay(t *testing.T) {
 
 		select {
 		case got := <-outCh:
-			if got.Status() != mutator.Errored {
-				t.Errorf("got %s, want %s", got.Status(), mutator.Errored)
+			if got.Status() != mutator.Errored || got.Outcome().Reason != mutator.ReasonApplyFailed {
+				t.Errorf("got %s for %q, want %s for %s", got.Status(), got.Outcome().Reason, mutator.Errored, mutator.ReasonApplyFailed)
 			}
 		default:
 			t.Fatal("the mutant was dropped from the results")
@@ -161,6 +161,8 @@ func TestMutatorTestExecution(t *testing.T) {
 		name          string
 		mutantStatus  mutator.Status
 		wantMutStatus mutator.Status
+		wantReason    mutator.Reason
+		wantKilledBy  []string
 		// wantLog is what the log must say of a run with no verdict; a run
 		// with one must not log "reached no verdict" at all.
 		wantLog string
@@ -182,12 +184,14 @@ func TestMutatorTestExecution(t *testing.T) {
 			testResult:    fakeExecCommandTestsFailure,
 			mutantStatus:  mutator.Runnable,
 			wantMutStatus: mutator.Killed,
+			wantKilledBy:  []string{"example.com.TestX"},
 		},
 		{
 			name:          "if build fails then mutation is BUILD FAILED",
 			testResult:    fakeExecCommandBuildFailure,
 			mutantStatus:  mutator.Runnable,
 			wantMutStatus: mutator.NotViable,
+			wantReason:    mutator.ReasonBuildFailed,
 		},
 		{
 			// go test exits 1 for a package that does not compile (#321).
@@ -195,6 +199,7 @@ func TestMutatorTestExecution(t *testing.T) {
 			testResult:    fakeExecCommandGoBuildFailure,
 			mutantStatus:  mutator.Runnable,
 			wantMutStatus: mutator.NotViable,
+			wantReason:    mutator.ReasonBuildFailed,
 		},
 		{
 			// go exits 1 here as it does for a failing test, but no test ran.
@@ -202,7 +207,18 @@ func TestMutatorTestExecution(t *testing.T) {
 			testResult:    fakeExecCommandGoFailure,
 			mutantStatus:  mutator.Runnable,
 			wantMutStatus: mutator.Errored,
+			wantReason:    mutator.ReasonNoFailingTest,
 			wantLog:       "reached no verdict: go test exited 1, but no test binary ran and failed; its output began: go: creating work dir",
+		},
+		{
+			// The build failed because the compiler was killed, say for memory,
+			// not because the mutant does not compile.
+			name:          "if a build tool was signalled then mutation is ERRORED",
+			testResult:    fakeExecCommandSignalledBuildTool,
+			mutantStatus:  mutator.Runnable,
+			wantMutStatus: mutator.Errored,
+			wantReason:    mutator.ReasonSignal,
+			wantLog:       "reached no verdict: a build tool was terminated by a signal; its output began: example.com: /go/pkg/tool/compile: signal: killed",
 		},
 		{
 			// go exits 1 here as it does for a failing test, but the binary was killed.
@@ -210,6 +226,7 @@ func TestMutatorTestExecution(t *testing.T) {
 			testResult:    fakeExecCommandSignalledTestBinary,
 			mutantStatus:  mutator.Runnable,
 			wantMutStatus: mutator.Errored,
+			wantReason:    mutator.ReasonSignal,
 			wantLog:       "reached no verdict: the test binary was terminated by a signal",
 		},
 	}
@@ -261,6 +278,15 @@ func TestMutatorTestExecution(t *testing.T) {
 
 			if got.Status() != tc.wantMutStatus {
 				t.Errorf("expected mutation to be %v, but got: %v", tc.wantMutStatus, got.Status())
+			}
+			if r := got.Outcome().Reason; r != tc.wantReason {
+				t.Errorf("want reason %q, got %q", tc.wantReason, r)
+			}
+			if run := tc.mutantStatus == mutator.Runnable; run != (got.Outcome().Timeout == expectedTimeout*engine.DefaultTimeoutCoefficient) {
+				t.Errorf("want the timeout recorded only for a run, got %s", got.Outcome().Timeout)
+			}
+			if diff := cmp.Diff(tc.wantKilledBy, got.KilledBy()); diff != "" {
+				t.Errorf("KilledBy() mismatch (-want +got):\n%s", diff)
 			}
 			switch {
 			case tc.wantLog != "" && !strings.Contains(logged.String(), tc.wantLog):
@@ -681,9 +707,96 @@ func TestMutantTimeoutFromItsPackages(t *testing.T) {
 			if i < 0 || i+1 == len(holder.args) || holder.args[i+1] != tc.wantTimeout.String() {
 				t.Errorf("expected -timeout %s, got: go %s", tc.wantTimeout, strings.Join(holder.args, " "))
 			}
+			if got := mut.Outcome().Timeout; got != tc.wantTimeout {
+				t.Errorf("recorded a timeout of %s, want the run's %s", got, tc.wantTimeout)
+			}
 			wantDeadline := tc.wantTimeout*time.Duration(tc.wantRuns) + engine.DefaultCompileAllowance
 			if d := absTimeDiff(holder.timeout, wantDeadline); d > 5*time.Second {
 				t.Errorf("expected a deadline %s away, got %s", wantDeadline, holder.timeout)
+			}
+		})
+	}
+}
+
+func TestFirstRunTimeoutWhenTimedOutMutantsRunAgain(t *testing.T) {
+	const pkg = "example.com/quick"
+	testCases := []struct {
+		name        string
+		first       mutator.Status
+		timeoutMin  time.Duration
+		shorten     bool
+		wantTimeout time.Duration
+	}{
+		{
+			name:        "without a second run, the first keeps the floor",
+			first:       mutator.Runnable,
+			wantTimeout: engine.MinPackageTimeout,
+		},
+		{
+			name:        "a first run gets the shorter floor",
+			first:       mutator.Runnable,
+			shorten:     true,
+			wantTimeout: engine.FirstRunPackageTimeout,
+		},
+		{
+			name:        "the run after a TIMED OUT keeps the floor",
+			first:       mutator.TimedOut,
+			shorten:     true,
+			wantTimeout: engine.MinPackageTimeout,
+		},
+		{
+			name:        "the run after a RUN TIMED OUT keeps the floor",
+			first:       mutator.RunTimedOut,
+			shorten:     true,
+			wantTimeout: engine.MinPackageTimeout,
+		},
+		{
+			name:        "a --timeout-min below the floor replaces it",
+			first:       mutator.TimedOut,
+			timeoutMin:  7 * time.Second,
+			shorten:     true,
+			wantTimeout: 7 * time.Second,
+		},
+		{
+			name:        "a --timeout-min is the floor of a first run too",
+			first:       mutator.Runnable,
+			timeoutMin:  90 * time.Second,
+			shorten:     true,
+			wantTimeout: 90 * time.Second,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			viperSet(map[string]any{configuration.UnleashTimeoutMinKey: tc.timeoutMin})
+			defer viperReset()
+
+			mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "."}
+			holder := &commandHolder{}
+			mjd := engine.NewExecutorDealer(t.Context(), mod, newWdDealerStub(t), time.Hour,
+				engine.WithExecContext(fakeExecCommandSuccessWithHolder(holder)),
+				engine.WithPackageElapsed(map[string]time.Duration{pkg: time.Second}))
+			if tc.shorten {
+				mjd.ShortenFirstRuns()
+			}
+			mut := &mutantStub{status: tc.first, mutType: mutator.ConditionalsBoundary, pkg: pkg}
+			outCh := make(chan mutator.Mutator)
+			wg := sync.WaitGroup{}
+			wg.Add(1)
+			executor := mjd.NewExecutor(mut, outCh, &wg)
+			go func() {
+				<-outCh
+				close(outCh)
+			}()
+			executor.Start(&workerpool.Worker{Name: "test", ID: 1})
+			wg.Wait()
+
+			i := slices.Index(holder.args, "-timeout")
+			if i < 0 || i+1 == len(holder.args) || holder.args[i+1] != tc.wantTimeout.String() {
+				t.Errorf("expected -timeout %s, got: go %s", tc.wantTimeout, strings.Join(holder.args, " "))
+			}
+			// The report's timeout_used is the run's own, first or second.
+			if got := mut.Outcome().Timeout; got != tc.wantTimeout {
+				t.Errorf("outcome timeout = %s, want %s", got, tc.wantTimeout)
 			}
 		})
 	}
@@ -829,6 +942,17 @@ func TestProcessSignalledTestBinary(_ *testing.T) {
 		return
 	}
 	fmt.Fprint(os.Stdout, "signal: killed\nFAIL\texample.com\t2.991s\nFAIL\n")
+	os.Exit(1) // skipcq: RVV-A0003
+}
+
+// TestProcessSignalledBuildTool is go test whose compiler was killed before it
+// printed anything, as an out-of-memory kill does.
+func TestProcessSignalledBuildTool(_ *testing.T) {
+	if os.Getenv("GO_TEST_PROCESS") != "1" {
+		return
+	}
+	fmt.Fprint(os.Stderr, "example.com: /go/pkg/tool/compile: signal: killed\n")
+	fmt.Fprint(os.Stdout, "FAIL\texample.com [build failed]\nFAIL\n")
 	os.Exit(1) // skipcq: RVV-A0003
 }
 
@@ -1000,6 +1124,13 @@ func fakeExecCommandSignalledTestBinary(ctx context.Context, command string, arg
 	return getCmd(ctx, cs)
 }
 
+func fakeExecCommandSignalledBuildTool(ctx context.Context, command string, args ...string) *exec.Cmd {
+	cs := []string{"-test.run=TestProcessSignalledBuildTool", "--", command}
+	cs = append(cs, args...)
+
+	return getCmd(ctx, cs)
+}
+
 func fakeExecCommandGoFailure(ctx context.Context, command string, args ...string) *exec.Cmd {
 	cs := []string{"-test.run=TestProcessGoFailure", "--", command}
 	cs = append(cs, args...)
@@ -1044,6 +1175,10 @@ func TestRunPastItsTimeoutIsTimedOut(t *testing.T) {
 
 	if got := mut.Status(); got != mutator.TimedOut {
 		t.Errorf("want %s, got %s", mutator.TimedOut, got)
+	}
+	// The one-second floor, and a run that went on until it.
+	if o := mut.Outcome(); o.Reason != mutator.ReasonTimeout || o.Timeout != time.Second || o.Elapsed < time.Second {
+		t.Errorf("want a timeout after the 1s it was allowed, got %+v", o)
 	}
 }
 
@@ -1182,8 +1317,9 @@ func TestInterruptedRunSkipsTheMutantsInFlight(t *testing.T) {
 	mjd.NewExecutor(mut, outCh, &wg).Start(&workerpool.Worker{Name: "test", ID: 1})
 	wg.Wait()
 
-	if got := (<-outCh).Status(); got != mutator.Skipped {
-		t.Errorf("want %s, got %s", mutator.Skipped, got)
+	got := <-outCh
+	if got.Status() != mutator.Skipped || got.Outcome().Reason != "" {
+		t.Errorf("want %s with no reason, got %s for %q", mutator.Skipped, got.Status(), got.Outcome().Reason)
 	}
 }
 
@@ -1205,8 +1341,8 @@ func TestInterruptedRunStartsNoMoreMutants(t *testing.T) {
 	mjd.NewExecutor(mut, outCh, &wg).Start(&workerpool.Worker{Name: "test", ID: 1})
 	wg.Wait()
 
-	if status := (<-outCh).Status(); status != mutator.Skipped {
-		t.Errorf("want %s, got %s", mutator.Skipped, status)
+	if m := <-outCh; m.Status() != mutator.Skipped || m.Outcome().Reason != "" {
+		t.Errorf("want %s with no reason, got %s for %q", mutator.Skipped, m.Status(), m.Outcome().Reason)
 	}
 	if got.command != "" {
 		t.Errorf("want no test run, got %q", got.command)
@@ -1249,8 +1385,8 @@ func TestTestRunThatCannotStartIsErrored(t *testing.T) {
 	mjd.NewExecutor(mut, outCh, &wg).Start(&workerpool.Worker{Name: "test", ID: 1})
 	wg.Wait()
 
-	if got := (<-outCh).Status(); got != mutator.Errored {
-		t.Errorf("want %s, got %s", mutator.Errored, got)
+	if got := <-outCh; got.Status() != mutator.Errored || got.Outcome().Reason != mutator.ReasonStartFailed {
+		t.Errorf("want %s for %s, got %s for %q", mutator.Errored, mutator.ReasonStartFailed, got.Status(), got.Outcome().Reason)
 	}
 	if !strings.Contains(out.String(), "could not start") {
 		t.Errorf("want the start failure logged, got %q", out.String())

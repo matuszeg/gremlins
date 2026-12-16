@@ -49,6 +49,10 @@ type schemaExecutor struct {
 	id       int
 }
 
+// goBadMutantID starts what a schema binary prints when it refuses the
+// GREMLINS_MUTANT it was given.
+var goBadMutantID = []byte("panic: " + schemata.BadMutantPanic)
+
 // binaryRun is one selected package's test binary and where it runs.
 type binaryRun struct {
 	pkg, bin, dir string
@@ -86,10 +90,12 @@ func (s *schemaExecutor) Start(w *workerpool.Worker) {
 	}
 
 	defer m.wg.Done()
-	all := func() mutator.Status {
+	all := func() (mutator.Status, mutator.Outcome) {
 		return s.runAll(reach, overlay, sel.tests, runs)
 	}
-	m.mutant.SetStatus(m.confirmKill(all(), all))
+	status, outcome := m.confirmKill(sel, all, all)
+	m.mutant.SetStatus(status)
+	m.mutant.SetOutcome(outcome)
 	m.outCh <- m.mutant
 }
 
@@ -121,7 +127,7 @@ func (s *schemaExecutor) plan(sel testRun) ([]binaryRun, error) {
 
 // runAll runs each package's binary in turn and combines their verdicts. An
 // interrupted run is SKIPPED.
-func (s *schemaExecutor) runAll(reach, overlay string, tests []string, runs []binaryRun) mutator.Status {
+func (s *schemaExecutor) runAll(reach, overlay string, tests []string, runs []binaryRun) (mutator.Status, mutator.Outcome) {
 	m := s.legacy
 	var deadline time.Duration
 	for _, r := range runs {
@@ -136,7 +142,7 @@ func (s *schemaExecutor) runAll(reach, overlay string, tests []string, runs []bi
 		// A kill is the verdict, whatever the other packages' runs would
 		// say: one go test over them all is KILLED by any failing test.
 		if res.status == mutator.Skipped || res.status == mutator.Killed {
-			return res.status
+			return res.status, res.outcome
 		}
 		results = append(results, res)
 	}
@@ -144,10 +150,11 @@ func (s *schemaExecutor) runAll(reach, overlay string, tests []string, runs []bi
 	return combineRuns(results)
 }
 
-// runResult is one package run's verdict. noVerdict marks an ERRORED run that
-// reached no verdict at all, as opposed to one whose tests failed without
-// reaching the mutant's site.
+// runResult is one package run's verdict and why. noVerdict marks an ERRORED
+// run that reached no verdict at all, as opposed to one whose tests failed
+// without reaching the mutant's site.
 type runResult struct {
+	outcome   mutator.Outcome
 	status    mutator.Status
 	noVerdict bool
 }
@@ -157,12 +164,13 @@ type runResult struct {
 // backstop, then a run with no verdict. Past those, a failure without reach
 // is ERRORED; then the mutant LIVED if any run reached its site, and is NOT
 // COVERED if none did, or if there were no runs.
-func combineRuns(results []runResult) mutator.Status {
+func combineRuns(results []runResult) (mutator.Status, mutator.Outcome) {
 	if len(results) == 0 {
-		return mutator.NotCovered
+		return mutator.NotCovered, mutator.Outcome{}
 	}
+	r := slices.MaxFunc(results, func(a, b runResult) int { return cmp.Compare(a.rank(), b.rank()) })
 
-	return slices.MaxFunc(results, func(a, b runResult) int { return cmp.Compare(a.rank(), b.rank()) }).status
+	return r.status, r.outcome
 }
 
 // rank orders run results for combineRuns, higher first.
@@ -198,7 +206,7 @@ func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryR
 	if err := os.Remove(reach); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Errorf("test run for %s reached no verdict: cannot clear %s: %v\n", pos, reach, err)
 
-		return runResult{status: mutator.Errored, noVerdict: true}
+		return runResult{status: mutator.Errored, noVerdict: true, outcome: mutator.Outcome{Reason: mutator.ReasonStartFailed, Detail: err.Error()}}
 	}
 
 	timeout := m.packageTimeout(r.pkg)
@@ -231,18 +239,24 @@ func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryR
 	case err != nil && m.runCtx.Err() != nil:
 		return runResult{status: mutator.Skipped}
 	case used > 0:
-		log.Errorf("test run for %s ended by --test-memory-limit: it used %d MiB of %d MiB\n",
-			pos, used>>20, m.testMemoryLimit>>20)
+		detail := fmt.Sprintf("it used %d MiB of %d MiB", used>>20, m.testMemoryLimit>>20)
+		log.Errorf("test run for %s ended by --test-memory-limit: %s\n", pos, detail)
 
-		return runResult{status: mutator.Errored, noVerdict: true}
+		return runResult{status: mutator.Errored, noVerdict: true, outcome: mutator.Outcome{Reason: mutator.ReasonMemoryLimit, Detail: detail}}
 	case err != nil && out.sawRunTimeout() && !out.sawFailedTest():
-		return runResult{status: mutator.RunTimedOut}
+		return runResult{status: mutator.RunTimedOut, outcome: mutator.Outcome{Reason: mutator.ReasonTimeout}}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return runResult{status: mutator.TimedOut}
+		return runResult{status: mutator.TimedOut, outcome: mutator.Outcome{Reason: mutator.ReasonTimeout}}
 	case exitCode < 0:
 		log.Errorf("test run for %s in %s reached no verdict: %v\n", pos, r.pkg, err)
 
-		return runResult{status: mutator.Errored, noVerdict: true}
+		return runResult{status: mutator.Errored, noVerdict: true, outcome: mutator.Outcome{Reason: mutator.ReasonSignal, Detail: fmt.Sprint(err)}}
+	case out.sawBadMutantID():
+		// The schema's init refused the mutant ID gremlins passed: a gremlins
+		// bug, which must not read as a kill.
+		log.Errorf("test run for %s in %s refused its mutant ID: %s\n", pos, r.pkg, out.outputHead())
+
+		return runResult{status: mutator.Errored, noVerdict: true, outcome: mutator.Outcome{Reason: mutator.ReasonStartFailed, Detail: out.outputHead()}}
 	case exitCode == 0 && reached:
 		return runResult{status: mutator.Lived}
 	case exitCode == 0:
@@ -253,6 +267,6 @@ func (s *schemaExecutor) runOne(reach, overlay string, tests []string, r binaryR
 		log.Errorf("test run for %s in %s failed without reaching the mutant (exit %d); its output began: %s\n",
 			pos, r.pkg, exitCode, out.outputHead())
 
-		return runResult{status: mutator.Errored}
+		return runResult{status: mutator.Errored, outcome: mutator.Outcome{Reason: mutator.ReasonNoFailingTest, Detail: out.outputHead()}}
 	}
 }

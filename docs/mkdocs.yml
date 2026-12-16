@@ -52,6 +52,7 @@ nav:
             - usage/commands/unleash/schemata.md
       - usage/configuration.md
       - usage/nomutant-directive.md
+      - Coding agents: usage/agents.md
       - Mutations:
           - usage/mutations/index.md
           - usage/mutations/arithmetic_base.md

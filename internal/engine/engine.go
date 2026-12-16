@@ -162,21 +162,22 @@ func (mu *Engine) Discover() []mutator.Mutator {
 func (mu *Engine) Run(ctx context.Context) report.Results {
 	mu.mutantStream = make(chan mutator.Mutator)
 	type walkResult struct {
-		unmatched []string
-		err       error
+		files map[string]bool
+		err   error
 	}
 	walked := make(chan walkResult, 1)
 	go func() {
 		defer close(mu.mutantStream)
 		files, err := mu.walk()
-		walked <- walkResult{unmatched: mu.diffUnmatched(files), err: err}
+		walked <- walkResult{files: files, err: err}
 	}()
 
 	start := time.Now()
 	res := mu.executeTests(ctx)
 	select {
 	case w := <-walked:
-		res.DiffUnmatched, res.WalkErr = w.unmatched, w.err
+		res.DiffUnmatched, res.WalkErr = mu.diffUnmatched(w.files), w.err
+		res.DiffFiles = mu.diffFiles(w.files)
 	default: // cancelled before the walk finished
 	}
 	res.Elapsed = time.Since(start)
@@ -252,6 +253,20 @@ func (mu *Engine) diffUnmatched(walked map[string]bool) []string {
 	return changed
 }
 
+// diffFiles lists the Go files the diff changed, with their changed lines.
+func (mu *Engine) diffFiles(walked map[string]bool) []report.DiffFile {
+	var files []report.DiffFile
+	for _, name := range mu.codeData.Diff.ChangedGoFiles() {
+		f := report.DiffFile{Name: name, Walked: walked[name]}
+		for _, c := range mu.codeData.Diff[diff.FileName(name)] {
+			f.Changes = append(f.Changes, [2]int{c.StartLine, c.EndLine})
+		}
+		files = append(files, f)
+	}
+
+	return files
+}
+
 // buildContext is go/build's default context (GOOS, GOARCH, cgo) plus the
 // run's comma-separated --tags.
 func buildContext(tags string) build.Context {
@@ -301,6 +316,10 @@ func (mu *Engine) runOnFile(fileName string) {
 	}
 
 	evaluated := append(evaluatedCases(set, file, mu.codeData.Cov), funcLitGaps(set, file, mu.codeData.Cov)...)
+	// Package-level declarations run when the package is initialised, before any of its tests.
+	if mu.packageTested(fileName) {
+		evaluated = append(evaluated, outsideFuncs(file)...)
+	}
 	reasons := coverageReasons(set, file, mu.codeData.Cov)
 	directives := buildDirectiveIndex(set, file)
 	ids := newMutantIDs(idPath)
@@ -327,6 +346,25 @@ func (mu *Engine) runOnFile(fileName string) {
 			return true
 		})
 	}
+}
+
+// packageTested reports whether the tests of fileName's package ran: the package has a test file
+// that builds, or the coverage profile shows some of its code ran.
+func (mu *Engine) packageTested(fileName string) bool {
+	dir := pathpkg.Dir(fileName)
+	entries, _ := fs.ReadDir(mu.fs, dir)
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), "_test.go") && mu.builds(pathpkg.Join(dir, e.Name())) {
+			return true
+		}
+	}
+	for f := range mu.codeData.Cov {
+		if pathpkg.Dir(f) == dir {
+			return true
+		}
+	}
+
+	return false
 }
 
 // typeSetExprs returns the expressions under node that denote type sets: the embedded elements of
@@ -392,12 +430,16 @@ func (mu *Engine) findMutations(fileName string, set *token.FileSet, file *ast.F
 		if len(mu.mutantIDs) > 0 && !slices.Contains(mu.mutantIDs, tm.ID()) {
 			continue
 		}
-		if directives.isSuppressed(pos, mutantType) {
+		if note, ok := directives.suppression(pos, mutantType); ok {
 			tm.SetStatus(mutator.Skipped)
+			tm.SetOutcome(mutator.Outcome{Reason: mutator.ReasonSuppressed, Detail: note})
 		} else {
 			// A selected mutant with no coverage to consult is tested.
 			unknown := mu.mutantIDs != nil && mu.codeData.Cov == nil
 			tm.SetStatus(mu.mutationStatus(pos, unknown || inSpans(evaluated, node.TokPos)))
+			if tm.Status() == mutator.Skipped {
+				tm.SetOutcome(mutator.Outcome{Reason: mutator.ReasonNotInDiff})
+			}
 		}
 		if !mu.viable(tm.Status(), pos, tok, mt) {
 			continue
@@ -478,6 +520,16 @@ func (mu *Engine) mutationStatus(pos token.Position, evaluated bool) mutator.Sta
 	return status
 }
 
+// firstRunShortener is an ExecutorDealer that can shorten each mutant's first
+// run when a TIMED OUT mutant is run again.
+type firstRunShortener interface {
+	ShortenFirstRuns()
+}
+
+// The run looks for the method with a type assertion, so a changed receiver
+// would turn the shortening off without a compile error.
+var _ firstRunShortener = (*MutantExecutorDealer)(nil)
+
 // poolName names the workers that test mutants.
 const poolName = "mutator"
 
@@ -495,6 +547,14 @@ func (mu *Engine) executeTests(ctx context.Context) report.Results {
 	}
 	pool := workerpool.Initialize(poolName)
 	pool.Start()
+
+	// A mutant that ran with no other beside it, with one worker or under
+	// --mutant, would only repeat its run.
+	retry := configuration.Get[bool](configuration.UnleashRetryTimedOutKey) &&
+		pool.ActiveWorkers() > 1 && len(mu.mutantIDs) == 0
+	if s, ok := mu.jDealer.(firstRunShortener); ok && retry {
+		s.ShortenFirstRuns()
+	}
 
 	var mutants []mutator.Mutator
 	outCh := make(chan mutator.Mutator)
@@ -523,10 +583,6 @@ func (mu *Engine) executeTests(ctx context.Context) report.Results {
 		close(outCh)
 	}()
 
-	// A mutant that ran with no other beside it, with one worker or under
-	// --mutant, would only repeat its run.
-	retry := configuration.Get[bool](configuration.UnleashRetryTimedOutKey) &&
-		pool.ActiveWorkers() > 1 && len(mu.mutantIDs) == 0
 	var timedOut []mutator.Mutator
 	for m := range outCh {
 		if retry && (m.Status() == mutator.TimedOut || m.Status() == mutator.RunTimedOut) {
@@ -555,13 +611,14 @@ func (mu *Engine) retryAlone(ctx context.Context, timedOut []mutator.Mutator, ne
 	worker := workerpool.NewWorker(0, poolName)
 	for _, m := range timedOut {
 		if checkDone(ctx) {
-			first := m.Status()
+			first, firstOutcome := m.Status(), m.Outcome()
 			out := make(chan mutator.Mutator, 1)
 			wg := &sync.WaitGroup{}
 			wg.Add(1)
 			newExecutor(m, out, wg).Start(worker)
 			if m.Status() == mutator.Skipped {
 				m.SetStatus(first)
+				m.SetOutcome(firstOutcome)
 			} else {
 				m.SetRetried(true)
 			}

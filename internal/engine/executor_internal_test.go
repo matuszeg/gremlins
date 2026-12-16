@@ -17,6 +17,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -160,10 +161,25 @@ func TestOutputScanner(t *testing.T) {
 		failedRun   bool
 		buildFailed bool
 		signalled   bool
+		toolKilled  bool
+		killedBy    []string
 	}{
 		"a failing test": {
 			output:    "--- FAIL: TestX (0.00s)\n    x_test.go:9: boom\nFAIL\nFAIL\texample.com/pkg\t0.005s\nFAIL\n",
 			failedRun: true,
+			killedBy:  []string{"example.com/pkg.TestX"},
+		},
+		"a failing subtest names its top-level test": {
+			output: "--- FAIL: TestX (0.00s)\n    --- FAIL: TestX/case_1 (0.00s)\n        x_test.go:9: boom\n" +
+				"FAIL\nFAIL\texample.com/pkg\t0.005s\nFAIL\n",
+			failedRun: true,
+			killedBy:  []string{"example.com/pkg.TestX"},
+		},
+		"failing tests in two packages": {
+			output: "--- FAIL: TestX (0.00s)\nFAIL\nFAIL\texample.com/a\t0.005s\n" +
+				"--- FAIL: TestY (0.00s)\n--- FAIL: TestZ (0.01s)\nFAIL\nFAIL\texample.com/b\t0.005s\nFAIL\n",
+			failedRun: true,
+			killedBy:  []string{"example.com/a.TestX", "example.com/b.TestY", "example.com/b.TestZ"},
 		},
 		"a test binary that exited 1 without output": {
 			output:    "exit status 1\nFAIL\texample.com/pkg\t0.006s\nFAIL\n",
@@ -176,10 +192,12 @@ func TestOutputScanner(t *testing.T) {
 		"one failing package among several": {
 			output:    "ok  \texample.com/a\t0.004s\n--- FAIL: TestX (0.00s)\nFAIL\nFAIL\texample.com/b\t0.005s\nFAIL\n",
 			failedRun: true,
+			killedBy:  []string{"example.com/b.TestX"},
 		},
 		"Windows line endings": {
 			output:    "--- FAIL: TestX (0.00s)\r\nFAIL\r\nFAIL\texample.com/pkg\t0.005s\r\nFAIL\r\n",
 			failedRun: true,
+			killedBy:  []string{"example.com/pkg.TestX"},
 		},
 		"a test binary killed by a signal": {
 			output:    "signal: killed\nFAIL\toomtest\t2.991s\nFAIL\n",
@@ -198,16 +216,47 @@ func TestOutputScanner(t *testing.T) {
 				"FAIL\texample.com/b\t0.005s\nFAIL\n",
 			failedRun: true,
 			signalled: true,
+			killedBy:  []string{"example.com/b.TestX"},
+		},
+		"a test that failed before its binary was signalled": {
+			output:    "--- FAIL: TestX (0.00s)\nsignal: killed\nFAIL\texample.com/pkg\t2.991s\nFAIL\n",
+			signalled: true,
 		},
 		"a signal line that is not right before FAIL": {
 			output:    "signal: killed\n--- FAIL: TestX (0.00s)\nFAIL\texample.com/pkg\t0.005s\nFAIL\n",
 			failedRun: true,
+			killedBy:  []string{"example.com/pkg.TestX"},
 		},
 		"a test that prints a signal line and passes": {
 			output: "signal: killed\nok  \texample.com/pkg\t0.005s\n",
 		},
 		"a build failure": {
 			output: "# example.com/pkg [example.com/pkg.test]\n./x.go:5:2: undefined: missing\n" +
+				"FAIL\texample.com/pkg [build failed]\nFAIL\n",
+			buildFailed: true,
+		},
+		"a compiler killed by a signal": {
+			output: "example.com/pkg: /usr/local/go/pkg/tool/linux_amd64/compile: signal: killed\n" +
+				"FAIL\texample.com/pkg [build failed]\nFAIL\n",
+			buildFailed: true,
+			toolKilled:  true,
+		},
+		"a linker that dumped core": {
+			output: "example.com/pkg.test: /usr/local/go/pkg/tool/linux_amd64/link: signal: segmentation fault (core dumped)\n" +
+				"FAIL\texample.com/pkg [build failed]\nFAIL\n",
+			buildFailed: true,
+			toolKilled:  true,
+		},
+		// A test's own output is indented; go's line for a build tool starts at column 0.
+		"a failing test that reports a signalled subprocess, beside a build failure": {
+			output: "# example.com/a\n./x.go:5:2: undefined: missing\nFAIL\texample.com/a [build failed]\n" +
+				"--- FAIL: TestRun (0.01s)\n    x_test.go:12: run: signal: killed\nFAIL\nFAIL\texample.com/b\t0.012s\nFAIL\n",
+			failedRun:   true,
+			buildFailed: true,
+			killedBy:    []string{"example.com/b.TestRun"},
+		},
+		"a compile error that mentions a signal": {
+			output: "# example.com/pkg\n./x.go:5:2: undefined: signal\n./x.go:6:2: signal declared and not used\n" +
 				"FAIL\texample.com/pkg [build failed]\nFAIL\n",
 			buildFailed: true,
 		},
@@ -242,6 +291,12 @@ func TestOutputScanner(t *testing.T) {
 				}
 				if got := sut.sawSignalledTestBinary(); got != tc.signalled {
 					t.Fatalf("split at %d: sawSignalledTestBinary() = %v, want %v", i, got, tc.signalled)
+				}
+				if got := sut.sawSignalledBuildTool(); got != tc.toolKilled {
+					t.Fatalf("split at %d: sawSignalledBuildTool() = %v, want %v", i, got, tc.toolKilled)
+				}
+				if diff := cmp.Diff(tc.killedBy, sut.failedTests()); diff != "" {
+					t.Fatalf("split at %d: failedTests() mismatch (-want +got):\n%s", i, diff)
 				}
 			}
 		})
@@ -303,6 +358,24 @@ func TestOutputScannerBoundsALine(t *testing.T) {
 			t.Errorf("a cut FAIL line of %d bytes was read as a test result", len(line))
 		}
 	})
+}
+
+// TestOutputScannerBoundsFailedTests names at most maxKilledBy failed tests.
+func TestOutputScannerBoundsFailedTests(t *testing.T) {
+	t.Parallel()
+
+	sut := &outputScanner{}
+	for i := range maxKilledBy + 1 {
+		mustWrite(t, sut, fmt.Sprintf("--- FAIL: Test%d (0.00s)\n", i))
+	}
+	mustWrite(t, sut, "FAIL\texample.com/a\t0.005s\n--- FAIL: TestMore (0.00s)\nFAIL\texample.com/b\t0.005s\n")
+	got := sut.failedTests()
+	if len(got) != maxKilledBy {
+		t.Fatalf("named %d failed tests, want %d", len(got), maxKilledBy)
+	}
+	if want := fmt.Sprintf("example.com/a.Test%d", maxKilledBy-1); got[maxKilledBy-1] != want {
+		t.Errorf("last name = %q, want %q", got[maxKilledBy-1], want)
+	}
 }
 
 // TestOutputScannerOutputHead pins what the log says a run with no verdict

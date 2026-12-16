@@ -34,10 +34,16 @@ other reason.
 A site can only become a helper call where Go allows a function call:
 
 - an operator in a constant expression, whose value the compiler needs: a
-  `const` declaration, an array length, `iota` arithmetic;
+  `const` declaration, an array length such as `len` of an array, `iota`
+  arithmetic;
 - an operator in a type constraint, such as the `|` in `~int | ~string`;
-- a shift of an untyped constant whose type comes from its context, and an
-  operand whose type the helper's constraint can't name.
+- an operator whose operands are both untyped without their context, such
+  as `1<<n - 1` assigned to a `uint64`: as helper arguments they would be
+  `int`;
+- a floating-point or complex `*` outside a conversion: the compiler may
+  fuse it with a later add into one instruction that rounds once (on arm64,
+  ppc64le, s390x and riscv64), which a helper call would round twice;
+- an operand whose type the helper's constraint can't name.
 
 The mutants at such sites, and every mutant of a package whose rewritten
 files don't build, are tested as without the flag, one `go test` each, and

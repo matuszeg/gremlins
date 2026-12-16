@@ -29,6 +29,10 @@ import (
 	"github.com/go-gremlins/gremlins/internal/mutator"
 )
 
+// BadMutantPanic starts the panic of a schema binary whose GREMLINS_MUTANT is
+// no mutant ID, so that the run can be told apart from a kill.
+const BadMutantPanic = "gremlins: GREMLINS_MUTANT="
+
 // ErrUnknownHelper is the panic value of HelperSet.Use for a name that is not
 // one of the fixed helpers.
 var ErrUnknownHelper = errors.New("schemata: unknown helper")
@@ -61,11 +65,23 @@ func def(name string, public bool, needs, imports []string, src string) helperDe
 }
 
 // Each helper tests its id against 0 first: 0 means the mutant is absent, and
-// GREMLINS_MUTANT unset also parses to 0.
+// GREMLINS_MUTANT unset or empty also gives 0. Mutant IDs start at 1.
 var helperDefs = slices.Concat([]helperDef{
 	def("Active", true, nil, []string{"os", "strconv"}, `
-// {{.}}Active is the mutant this process runs: GREMLINS_MUTANT, or 0 for none.
-var {{.}}Active = func() int { n, _ := {{.}}strconv.Atoi({{.}}os.Getenv("GREMLINS_MUTANT")); return n }()
+// {{.}}Active is the mutant this process runs: GREMLINS_MUTANT, or 0 for
+// none. Gremlins sets it, so a value that is no mutant ID is a bug: running
+// the original code instead would make every mutant look LIVED.
+var {{.}}Active = func() int {
+	s := {{.}}os.Getenv("GREMLINS_MUTANT")
+	if s == "" {
+		return 0
+	}
+	n, err := {{.}}strconv.Atoi(s)
+	if err != nil || n < 0 {
+		panic("gremlins: GREMLINS_MUTANT=" + {{.}}strconv.Quote(s) + " is not a mutant ID")
+	}
+	return n
+}()
 `),
 	def("Reached", true, nil, []string{"os", "sync"}, `
 // {{.}}ReachedFile is read at start, before a test can change the environment.
@@ -290,6 +306,7 @@ func {{.}}`+name+`[T {{.}}Integer, U {{.}}Integer](id int, l T, r U) T {
 
 // HelperSet collects the runtime helpers one package's rewritten files call,
 // and generates the file that declares them. The zero value is ready to use.
+// It is not safe for concurrent use: give each package its own.
 type HelperSet struct {
 	used map[string]bool
 }

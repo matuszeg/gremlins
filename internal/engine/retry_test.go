@@ -18,6 +18,7 @@ package engine_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -42,6 +43,11 @@ type retryDealer struct {
 	running    int
 	retrying   bool
 	overlapped bool
+	shortened  bool
+}
+
+func (d *retryDealer) ShortenFirstRuns() {
+	d.shortened = true
 }
 
 func (d *retryDealer) NewExecutor(mut mutator.Mutator, outCh chan<- mutator.Mutator, wg *sync.WaitGroup) workerpool.Executor {
@@ -79,6 +85,7 @@ func (e *retryExecutor) Start(_ *workerpool.Worker) {
 		d.onFirst()
 	}
 	e.mut.SetStatus(status)
+	e.mut.SetOutcome(mutator.Outcome{Detail: fmt.Sprintf("run %d", run)})
 
 	d.mu.Lock()
 	d.running--
@@ -151,9 +158,21 @@ func TestTimedOutMutantsRunAgainAlone(t *testing.T) {
 					t.Errorf("%s: got %s, retried %t, %d runs; want %s, retried %t, %d runs",
 						m.Position(), m.Status(), m.Retried(), d.runs[m], tc.want, tc.wantRetried, tc.wantRuns)
 				}
+				// The outcome is that of the run whose verdict was kept.
+				from := tc.wantRuns
+				if !tc.wantRetried {
+					from = 1
+				}
+				if want := fmt.Sprintf("run %d", from); m.Outcome().Detail != want {
+					t.Errorf("%s: got the outcome of %q, want that of %q", m.Position(), m.Outcome().Detail, want)
+				}
 			}
 			if d.overlapped {
 				t.Error("a second run overlapped another run")
+			}
+			// Only a run that tests timed-out mutants again may shorten the first.
+			if want := tc.wantRuns == 2; d.shortened != want {
+				t.Errorf("first runs shortened: %t, want %t", d.shortened, want)
 			}
 		})
 	}
@@ -213,5 +232,8 @@ func TestATimedOutMutantSelectedByIDRunsOnce(t *testing.T) {
 	}
 	if m := res.Mutants[0]; m.Status() != mutator.TimedOut || m.Retried() || d.runs[m] != 1 {
 		t.Errorf("got %s, retried %t, %d runs; want TIMED OUT from one run", m.Status(), m.Retried(), d.runs[m])
+	}
+	if d.shortened {
+		t.Error("a --mutant run shortened its first run, which nothing runs again")
 	}
 }
