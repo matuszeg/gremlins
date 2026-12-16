@@ -40,6 +40,7 @@ import (
 	"github.com/go-gremlins/gremlins/internal/gomodule"
 	"github.com/go-gremlins/gremlins/internal/log"
 	"github.com/go-gremlins/gremlins/internal/mutator"
+	"github.com/go-gremlins/gremlins/internal/procgroup"
 )
 
 // DefaultTimeoutCoefficient is the default multiplier for the timeout length
@@ -48,13 +49,17 @@ const DefaultTimeoutCoefficient = 5
 
 // DefaultCompileAllowance is how long a mutant's test command may take over
 // the bound on its test run, to build the tests.
-const DefaultCompileAllowance = 2 * time.Minute //nomutant:arithmetic-base a constant declaration has no coverage block to run
+const DefaultCompileAllowance = 2 * time.Minute
 
 // MinPackageTimeout is the floor under a timeout derived from one package's
 // test time: a mutant in a fast suite can still wait on a fixed delay, such as
 // a time.After, before a test fails it. It never raises a timeout above the
 // whole run's.
-const MinPackageTimeout = 60 * time.Second //nomutant:arithmetic-base a constant declaration has no coverage block to run
+const MinPackageTimeout = 60 * time.Second
+
+// FirstRunPackageTimeout replaces MinPackageTimeout on a mutant's first run
+// when a TIMED OUT mutant is run again, which gets MinPackageTimeout.
+const FirstRunPackageTimeout = 10 * time.Second
 
 // ExecutorDealer is the initializer for new workerpool.Executor.
 type ExecutorDealer interface {
@@ -79,6 +84,7 @@ type MutantExecutorDealer struct {
 	mod               gomodule.GoModule
 	pkgElapsed        map[string]time.Duration
 	pkgTimeouts       map[string]time.Duration
+	firstTimeouts     map[string]time.Duration
 	buildTags         string
 	testExecutionTime time.Duration
 	compileAllowance  time.Duration
@@ -86,9 +92,12 @@ type MutantExecutorDealer struct {
 	dryRun            bool
 	integrationMode   bool
 	fixedTimeout      bool
+	shortFirstRuns    bool
 	testCPU           int
 	confirmKills      int
 	progress          Progress
+	prepare           PrepareFunc
+	schemata          bool
 }
 
 // ExecutorDealerOption is the defining option for the initialisation of a ExecutorDealer.
@@ -116,9 +125,10 @@ func WithTimeout(d time.Duration) ExecutorDealerOption {
 
 // WithPackageElapsed derives a mutant's timeout from the test run times, keyed
 // by import path, of the packages whose tests judge it, in place of the whole
-// coverage run's time, at least MinPackageTimeout and at most the whole run's
-// timeout. A mutant judged by a package with no time keeps the whole run's
-// timeout, and so does every mutant in integration mode.
+// coverage run's time, at least MinPackageTimeout, or --timeout-min when set,
+// and at most the whole run's timeout. A mutant judged by a package with no
+// time keeps the whole run's timeout, and so does every mutant in integration
+// mode.
 func WithPackageElapsed(elapsed map[string]time.Duration) ExecutorDealerOption {
 	return func(m MutantExecutorDealer) MutantExecutorDealer {
 		m.pkgElapsed = elapsed
@@ -206,6 +216,7 @@ func NewExecutorDealer(ctx context.Context, mod gomodule.GoModule, wdd workdir.D
 		confirmKills:      configuration.Get[int](configuration.UnleashConfirmKillsKey),
 		execContext:       exec.CommandContext,
 		progress:          noProgress{},
+		schemata:          configuration.Get[bool](configuration.UnleashSchemataKey),
 	}
 	if !dryRun {
 		jd.cache = newCache(mod, wdd, buildTags, testCPU, integrationMode)
@@ -217,15 +228,13 @@ func NewExecutorDealer(ctx context.Context, mod gomodule.GoModule, wdd workdir.D
 	// Integration mode runs every package's tests, so only the whole run's
 	// time fits it.
 	if !jd.fixedTimeout && !integrationMode {
-		jd.pkgTimeouts = make(map[string]time.Duration, len(jd.pkgElapsed))
-		for pkg, d := range jd.pkgElapsed {
-			// A time of zero is a package with no tests, which runs no test
-			// binary, so it needs no timeout.
-			if d > 0 {
-				d = min(max(rule.timeout(d), MinPackageTimeout), jd.testExecutionTime)
-			}
-			jd.pkgTimeouts[pkg] = d
+		// A --timeout-min replaces the floor, lower or higher.
+		pkgFloor, firstFloor := MinPackageTimeout, FirstRunPackageTimeout
+		if floor > 0 {
+			pkgFloor, firstFloor = floor, floor
 		}
+		jd.pkgTimeouts = packageTimeouts(jd.pkgElapsed, rule, pkgFloor, jd.testExecutionTime)
+		jd.firstTimeouts = packageTimeouts(jd.pkgElapsed, rule, firstFloor, jd.testExecutionTime)
 		if untimed := untimedDependents(jd.dependents, jd.pkgElapsed); len(untimed) > 0 {
 			log.Infof("%d package(s) outside the coverage run depend on packages in it, so a mutant that runs the tests of one uses the whole run's timeout: %s\n",
 				len(untimed), strings.Join(untimed, ", "))
@@ -233,6 +242,29 @@ func NewExecutorDealer(ctx context.Context, mod gomodule.GoModule, wdd workdir.D
 	}
 
 	return &jd
+}
+
+// packageTimeouts turns each package's test time into its mutants' timeout,
+// at least floor and at most the whole run's.
+func packageTimeouts(elapsed map[string]time.Duration, rule timeoutRule, floor, whole time.Duration) map[string]time.Duration {
+	timeouts := make(map[string]time.Duration, len(elapsed))
+	for pkg, d := range elapsed {
+		// A time of zero is a package with no tests, which runs no test
+		// binary, so it needs no timeout.
+		if d > 0 {
+			d = min(max(rule.timeout(d), floor), whole)
+		}
+		timeouts[pkg] = d
+	}
+
+	return timeouts
+}
+
+// ShortenFirstRuns gives a mutant's first run the floor FirstRunPackageTimeout
+// in place of MinPackageTimeout, for a run that tests each TIMED OUT mutant
+// again with the full timeout.
+func (m *MutantExecutorDealer) ShortenFirstRuns() {
+	m.shortFirstRuns = true
 }
 
 // untimedDependents lists, sorted, the packages that depend on a package of the
@@ -341,6 +373,11 @@ func (m *MutantExecutorDealer) Timeout() time.Duration {
 // will stream the results of the executor, and the wait group will be done when the
 // executor is complete.
 func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- mutator.Mutator, wg *sync.WaitGroup) workerpool.Executor {
+	pkgTimeouts := m.pkgTimeouts
+	// A mutant that has already timed out is on its second run.
+	if m.shortFirstRuns && mut.Status() != mutator.TimedOut && mut.Status() != mutator.RunTimedOut {
+		pkgTimeouts = m.firstTimeouts
+	}
 	mj := mutantExecutor{
 		runCtx:            m.runCtx,
 		mutant:            mut,
@@ -356,7 +393,7 @@ func (m MutantExecutorDealer) NewExecutor(mut mutator.Mutator, outCh chan<- muta
 		execContext:       m.execContext,
 		testCPU:           m.testCPU,
 		testExecutionTime: m.testExecutionTime,
-		pkgTimeouts:       m.pkgTimeouts,
+		pkgTimeouts:       pkgTimeouts,
 		compileAllowance:  m.compileAllowance,
 		testMemoryLimit:   m.testMemoryLimit,
 		cache:             m.cache,
@@ -620,7 +657,7 @@ func (m *mutantExecutor) runTests(dir string, env []string, overlay string, sel 
 	cmd.WaitDelay = 2 * time.Second
 
 	// Set up process group for killing entire process tree
-	setupProcessGroup(cmd)
+	procgroup.Setup(cmd)
 
 	m.progress.TestStarted(m.mutant, deadline)
 	defer m.progress.TestFinished(m.mutant)
@@ -652,6 +689,12 @@ func (m *mutantExecutor) runTests(dir string, env []string, overlay string, sel 
 		status := getTestFailedStatus(code, buildFailed, failedRun)
 		var outcome mutator.Outcome
 		switch {
+		case status == mutator.NotViable && out.sawSignalledBuildTool():
+			// An out-of-memory kill of the compiler is no verdict on the mutant.
+			status = mutator.Errored
+			log.Errorf("test run for %s reached no verdict: a build tool was terminated by a signal;"+
+				" its output began: %s\n", m.mutant.Position(), out.outputHead())
+			outcome = mutator.Outcome{Reason: mutator.ReasonSignal, Detail: out.outputHead()}
 		case status == mutator.NotViable:
 			outcome = mutator.Outcome{Reason: mutator.ReasonBuildFailed}
 		case status == mutator.Killed:
@@ -734,18 +777,30 @@ type testRun struct {
 }
 
 // selectTests narrows the packages' suites to the tests that execute the
-// mutated line. Whenever the map cannot answer confidently, it runs whole suites.
+// mutated line, and records them on the mutant.
 func (m *mutantExecutor) selectTests(pkg string) testRun {
+	sel, names := m.selection(pkg)
+	if names != nil {
+		m.mutant.SetTestsRun(names)
+	}
+
+	return sel
+}
+
+// selection is the run selectTests picks, with the qualified names of the
+// tests it narrows to, nil for whole suites. Whenever the map cannot answer
+// confidently, it runs whole suites.
+func (m *mutantExecutor) selection(pkg string) (testRun, []string) {
 	pkgs := m.packages(pkg)
 	wholeSuites := testRun{pkgs: pkgs}
 	// A package the map could not see whole may hold the test that kills the mutant.
 	if m.testMap == nil || m.integrationMode || !m.testMap.Mapped(pkg) {
-		return wholeSuites
+		return wholeSuites, nil
 	}
 	tests := within(m.testMap.TestsFor(m.mutant.Position()), pkgs)
 	// A covered mutant with no covering test means the map is incomplete.
 	if len(tests) == 0 {
-		return wholeSuites
+		return wholeSuites, nil
 	}
 
 	var sel testRun
@@ -767,11 +822,10 @@ func (m *mutantExecutor) selectTests(pkg string) testRun {
 	// Past this, the -run pattern can exceed Windows' command-line limit, and
 	// selection saves little anyway.
 	if len(sel.tests) > maxSelectedTests {
-		return wholeSuites
+		return wholeSuites, nil
 	}
-	m.mutant.SetTestsRun(names)
 
-	return sel
+	return sel, names
 }
 
 // within keeps the tests that live in one of pkgs.
@@ -828,14 +882,14 @@ func run(ctx context.Context, cmd *exec.Cmd, memoryLimit uint64) (uint64, error)
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}
-	trackProcessGroup(cmd)
+	procgroup.Track(cmd)
 
 	// Ensure cleanup happens regardless of how we exit
 	// cmd.Process is set once Start succeeds.
 	defer func() {
 		// Always kill the process group to catch any child processes
 		// This is safe even if the process already exited
-		_ = killProcessGroup(cmd)
+		_ = procgroup.Kill(cmd)
 		// Release OS resources
 		_ = cmd.Process.Release()
 	}()
@@ -845,7 +899,7 @@ func run(ctx context.Context, cmd *exec.Cmd, memoryLimit uint64) (uint64, error)
 	if memoryLimit > 0 && MemoryLimitEnforced {
 		go func() {
 			overLimit <- watchMemory(watchCtx, cmd.Process.Pid, memoryLimit, memoryPollInterval,
-				processGroups.of, func() { _ = killProcessGroup(cmd) })
+				processGroups.of, func() { _ = procgroup.Kill(cmd) })
 		}()
 	} else {
 		overLimit <- 0
@@ -862,7 +916,7 @@ func run(ctx context.Context, cmd *exec.Cmd, memoryLimit uint64) (uint64, error)
 	case <-ctx.Done():
 		// Context cancelled/timed out - kill the entire process group
 		// Do this BEFORE the parent process exits to catch children
-		_ = killProcessGroup(cmd)
+		_ = procgroup.Kill(cmd)
 		// Wait for the process to actually exit
 		<-done
 		err = ctx.Err()
@@ -917,6 +971,13 @@ const maxKilledBy = 100
 // line when that binary was terminated by a signal, such as an OOM kill.
 var goSignalPrefix = []byte("signal: ")
 
+// goToolSignalled is the line go prints for a build tool, such as the
+// compiler or the linker, that was terminated by a signal before it wrote
+// anything: "pkg: /path/to/compile: signal: killed". go starts it at column 0;
+// a test's own output is indented, so a test that reports a signalled
+// subprocess ("    x_test.go:12: run: signal: killed") does not match.
+var goToolSignalled = regexp.MustCompile(`^\S.*: signal: [a-z][a-z ()]*$`)
+
 // goRunTimedOut starts what a test binary prints when its -timeout expires.
 var goRunTimedOut = []byte("panic: test timed out after ")
 
@@ -938,8 +999,10 @@ type outputScanner struct {
 	failedRun   bool
 	buildFailed bool
 	signalled   bool
+	toolKilled  bool
 	runTimedOut bool
 	failedTest  bool
+	badMutantID bool
 	// failing holds the top-level tests that failed in the binary whose
 	// output is being read, until go's FAIL line names its package.
 	failing  []string
@@ -982,9 +1045,13 @@ func (s *outputScanner) endLine() {
 			s.buildFailed = true
 		case bytes.HasPrefix(l, goRunTimedOut):
 			s.runTimedOut = true
+		case bytes.HasPrefix(l, goBadMutantID):
+			s.badMutantID = true
 		case goFailedTest.Match(l):
 			s.failedTest = true
 			s.noteFailing(l)
+		case goToolSignalled.Match(l):
+			s.toolKilled = true
 		}
 	}
 	s.afterSignal = !s.overflow && bytes.HasPrefix(l, goSignalPrefix)
@@ -1040,6 +1107,14 @@ func (s *outputScanner) sawRunTimeout() bool {
 	return s.runTimedOut
 }
 
+// sawBadMutantID reports whether a schema binary refused its mutant ID.
+func (s *outputScanner) sawBadMutantID() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.badMutantID
+}
+
 // sawFailedTest reports whether a test binary said one of its tests failed.
 func (s *outputScanner) sawFailedTest() bool {
 	s.mu.Lock()
@@ -1054,6 +1129,15 @@ func (s *outputScanner) sawBuildFailure() bool {
 	defer s.mu.Unlock()
 
 	return s.buildFailed
+}
+
+// sawSignalledBuildTool reports whether go said a build tool was terminated by
+// a signal. The build then fails for the machine, not for the mutant.
+func (s *outputScanner) sawSignalledBuildTool() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.toolKilled
 }
 
 // sawSignalledTestBinary reports whether go said a test binary it ran was
