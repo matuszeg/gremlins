@@ -325,6 +325,10 @@ func TestLoopMutants(t *testing.T) {
 			src:  "package a\n\nvar gremlinsRange int\n\nfunc F(xs []int, c chan int) {\n\tfor range xs {\n\t\tselect {\n\t\tcase <-c:\n\t\t\tcontinue\n\t\t}\n\t}\n}\n",
 			want: []string{`BREAK_RANGE "" -> "gremlinsRange2: ", "continue" -> "break gremlinsRange2", "" -> ";break;"`},
 		},
+		"a new label skips every name taken": {
+			src:  "package a\n\nvar gremlinsRange, gremlinsRange2 int\n\nfunc F(xs []int) {\n\tfor range xs {\n\t\tswitch {\n\t\tdefault:\n\t\t\tcontinue\n\t\t}\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "" -> "gremlinsRange3: ", "continue" -> "break gremlinsRange3", "" -> ";break;"`},
+		},
 		"a labelled loop keeps its label, and its continues from nested loops": {
 			src: "package a\n\nfunc F(xss [][]int) (s int) {\nouter:\n\tfor _, xs := range xss {\n\t\tfor _, x := range xs {\n\t\t\tif x < 0 {\n\t\t\t\tcontinue outer\n\t\t\t}\n\t\t\tif x == 0 {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\ts += x\n\t\t}\n\t\tswitch {\n\t\tcase s > 9:\n\t\t\tcontinue\n\t\t}\n\t}\n\treturn\n}\n",
 			want: []string{
