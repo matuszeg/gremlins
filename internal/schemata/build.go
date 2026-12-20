@@ -44,7 +44,7 @@ var ErrNoTestBinary = errors.New("schemata: package has no test binary (no test 
 
 // waitDelay bounds how long a killed `go test -c` may hold its output open
 // through the compiler processes it started.
-const waitDelay = 5 * time.Second //nomutant:arithmetic-base a constant declaration has no coverage block to run
+const waitDelay = 5 * time.Second //nomutant:arithmetic-base Cancel kills the whole group, which closes the output first, so no test sees this bound
 
 // Build is the schema build of a module: the rewritten files the go
 // command's -overlay lays over the module's own, and the test binaries built
@@ -459,4 +459,4 @@ func BuildTimeout(configured, allowance time.Duration, pkgs int) time.Duration {
 }
 
 // minBuildTimeout is the least bound BuildTimeout derives.
-const minBuildTimeout = 10 * time.Minute //nomutant:arithmetic-base a constant declaration has no coverage block to run
+const minBuildTimeout = 10 * time.Minute
