@@ -58,6 +58,13 @@ A `continue` of a nested loop, or inside a function literal, is left alone;
 one that names this loop's label from a nested loop becomes `break` with the
 label.
 
+## Loops over a map
+
+Go visits a map in random order, so the element such a loop stops after
+changes from run to run. A test that needs one certain entry may kill the
+mutant in one run and not in the next. A test that needs every entry of a map
+with several kills it always.
+
 ## Skipped loops
 
 A body that is empty is not mutated, nor is one whose last statement already
