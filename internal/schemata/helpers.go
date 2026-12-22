@@ -136,7 +136,8 @@ func {{.}}Xor[B ~bool](id int, b B) B {
 	def("Pick", true, nil, nil, `
 // {{.}}Pick is the mutant's value when it is on, and the original otherwise.
 func {{.}}Pick[T any](id int, mutant, original T) T {
-	if id != 0 && {{.}}Active == id {
+	if {{.}}Active == id {
+		{{.}}Reached()
 		return mutant
 	}
 	return original
