@@ -183,8 +183,10 @@ func TestBreakForms(t *testing.T) {
 	if two := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{edit("f(s", "h(t"), edit("g(s", "h(t")}}); len(two) != 2 {
 		t.Errorf("edits of two statements placed at %v", two)
 	}
-	if one := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{edit("f(", "h("), {Text: "t", From: edit("f(s", "").To - 1, To: edit("f(s", "").To}}}); len(one) != 1 || len(one[0].Muts[0].Edits) != 2 {
-		t.Errorf("two edits of one statement placed at %v", one)
+	arg := edit("f(s", "")
+	arg.From = arg.To - 1
+	if row := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{edit("f(", "h("), arg, edit("g(s", "h(t")}}); len(row) != 2 || len(row[0].Muts[0].Edits) != 2 {
+		t.Errorf("two edits of one statement, and one of the next, placed at %v", row)
 	}
 	if none := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{cont, edit("package", "")}}); none != nil {
 		t.Errorf("an edit outside a statement placed at %v", none)

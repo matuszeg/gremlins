@@ -89,6 +89,10 @@ func TestBreakRangeMutants(t *testing.T) {
 			src:  "package a\n\nfunc F(xs []int) (s int) {\n\tfor _, x := range xs {\n\t\tswitch x {\n\t\tcase 0:\n\t\t\tcontinue\n\t\t}\n\t\ts += x\n\t}\n\treturn\n}\n",
 			want: []string{`BREAK_RANGE "for" -> "gremlinsRange: for", "continue" -> "break gremlinsRange", "}" -> ";break;}"`},
 		},
+		"a new label comes before a continue that needs none": {
+			src:  "package a\n\nfunc F(xs []int) {\n\tfor _, x := range xs {\n\t\tif x < 0 {\n\t\t\tcontinue\n\t\t}\n\t\tswitch {\n\t\tdefault:\n\t\t\tcontinue\n\t\t}\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "for" -> "gremlinsRange: for", "continue" -> "break", "continue" -> "break gremlinsRange", "}" -> ";break;}"`},
+		},
 		"a new label is one the function does not use": {
 			src:  "package a\n\nfunc F(xs []int, c chan int) {\ngremlinsRange:\n\tfor {\n\t\tbreak gremlinsRange\n\t}\n\tfor range xs {\n\t\tselect {\n\t\tcase <-c:\n\t\t\tcontinue\n\t\t}\n\t}\n}\n",
 			want: []string{`BREAK_RANGE "for" -> "gremlinsRange2: for", "continue" -> "break gremlinsRange2", "}" -> ";break;}"`},
@@ -111,6 +115,10 @@ func TestBreakRangeMutants(t *testing.T) {
 		"a function literal's continue is its own": {
 			src:  "package a\n\nfunc F(xs []int) {\n\tfor range xs {\n\t\tfunc() {\n\t\t\tfor range xs {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}()\n\t\treturn\n\t}\n}\n",
 			want: []string{`BREAK_RANGE "continue" -> "break"`},
+		},
+		"a function literal's label is its own": {
+			src:  "package a\n\nfunc F(xs []int) {\nouter:\n\tfor range xs {\n\t\tfunc() {\n\t\touter:\n\t\t\tfor range xs {\n\t\t\t\tfor {\n\t\t\t\t\tcontinue outer\n\t\t\t\t}\n\t\t\t}\n\t\t}()\n\t\tif len(xs) > 1 {\n\t\t\tcontinue outer\n\t\t}\n\t\treturn\n\t}\n}\n",
+			want: []string{`BREAK_RANGE "continue outer" -> "break outer"`, `BREAK_RANGE "continue outer" -> "break outer", "}" -> ";break;}"`},
 		},
 		"a range body that ends in another call": {
 			src:  "package a\n\nfunc F(xs []int, f func(int)) {\n\tfor _, x := range xs {\n\t\tf(x)\n\t}\n}\n",
