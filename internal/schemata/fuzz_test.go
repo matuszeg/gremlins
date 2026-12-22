@@ -217,7 +217,7 @@ func FuzzSchemaTypeChecks(f *testing.F) {
 // compiling returns the sites of file without the constant mutants that don't
 // compile, such as a division by zero, which the engine never hands over.
 func compiling(fset *token.FileSet, info *types.Info, file *ast.File) []schemata.Site {
-	sites, _ := discover(file)
+	sites := discover(file)
 	stdImporterMu.Lock()
 	defer stdImporterMu.Unlock()
 	var out []schemata.Site

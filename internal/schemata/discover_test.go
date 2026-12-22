@@ -27,40 +27,11 @@ import (
 	"github.com/go-gremlins/gremlins/internal/schemata"
 )
 
-// formsMutators are the mutators with an expression form.
-var formsMutators = []mutator.Type{
-	mutator.ArithmeticBase, mutator.ConditionalsBoundary, mutator.ConditionalsNegation,
-	mutator.IncrementDecrement, mutator.InvertNegatives, mutator.InvertBitwise, mutator.InvertLogical,
-}
-
-// plainMutant is one mutant as the engine applies it: tok at pos becomes the
-// token engine.TokenMutation maps it to.
-type plainMutant struct {
-	id  int
-	pos token.Pos
-	tok token.Token
-	mt  mutator.Type
-}
-
-// discover finds the sites the engine would, restricted to formsMutators,
-// and numbers their mutants from 1 in source position order. The | of a type
-// union is left out: the engine's mutant there (~int & ~string) never
-// compiles, the rewriter refuses it (TestNewRewriter), and the fixtures
-// promise only mutants that compile.
-func discover(f *ast.File) ([]schemata.Site, []plainMutant) {
-	return discoverFor(f, formsMutators)
-}
-
-// discoverGrouped is discover's sites, those in one constant gathered as the
-// rewrite of a package gathers them.
-func discoverGrouped(fset *token.FileSet, f *ast.File, info *types.Info) []schemata.Site {
-	sites, _ := discover(f)
-
-	return schemata.GroupConstantSites(fset, info, []*ast.File{f}, sites)
-}
-
-// discoverFor is discover restricted to the mutators mts.
-func discoverFor(f *ast.File, mts []mutator.Type) ([]schemata.Site, []plainMutant) {
+// discover finds the sites the engine would, whether or not their mutants
+// compile, and numbers their mutants from 1 in source position order. The | of
+// a type union is left out: the engine's mutant there (~int & ~string) never
+// compiles, and the rewriter refuses it (TestNewRewriter).
+func discover(f *ast.File) []schemata.Site {
 	type found struct {
 		node ast.Node
 		pos  token.Pos
@@ -97,30 +68,27 @@ func discoverFor(f *ast.File, mts []mutator.Type) ([]schemata.Site, []plainMutan
 		if !ok {
 			return true
 		}
-		var keep []mutator.Type
-		for _, mt := range cands {
-			if slices.Contains(mts, mt) {
-				keep = append(keep, mt)
-			}
-		}
-		if len(keep) > 0 {
-			all = append(all, found{node: n, pos: tn.TokPos, tok: tn.Tok(), mts: keep})
-		}
+		all = append(all, found{node: n, pos: tn.TokPos, tok: tn.Tok(), mts: cands})
 
 		return true
 	})
 	slices.SortFunc(all, func(a, b found) int { return int(a.pos) - int(b.pos) })
 	var sites []schemata.Site
-	var plain []plainMutant
+	next := 1
 	for _, s := range all {
 		site := schemata.Site{Node: s.node, Tok: s.tok}
 		for _, mt := range s.mts {
-			id := len(plain) + 1
-			site.Muts = append(site.Muts, schemata.Mutant{ID: id, Type: mt})
-			plain = append(plain, plainMutant{id: id, pos: s.pos, tok: s.tok, mt: mt})
+			site.Muts = append(site.Muts, schemata.Mutant{ID: next, Type: mt})
+			next++
 		}
 		sites = append(sites, site)
 	}
 
-	return sites, plain
+	return sites
+}
+
+// discoverGrouped is discover's sites, those in one constant gathered as the
+// rewrite of a package gathers them.
+func discoverGrouped(fset *token.FileSet, f *ast.File, info *types.Info) []schemata.Site {
+	return schemata.GroupConstantSites(fset, info, []*ast.File{f}, discover(f))
 }
