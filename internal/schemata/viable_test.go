@@ -63,7 +63,7 @@ func TestRewritePackageDropsWhatDoesNotCompile(t *testing.T) {
 			placed:  []string{"ARITHMETIC_BASE"},
 		},
 		"one_of_two_at_an_operator": {
-			body:    "var a [1]int\nif 2 >= 1 {\n\treturn a[0]\n}\nreturn x * 0",
+			body:    "_ = 2 >= 1\nreturn x * 0",
 			dropped: []string{"ARITHMETIC_BASE: invalid operation: division by zero"},
 			placed:  []string{"CONDITIONALS_BOUNDARY", "CONDITIONALS_NEGATION"},
 		},

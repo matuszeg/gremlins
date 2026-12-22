@@ -658,6 +658,16 @@ reported first.
 gremlins unleash --fail-on=timed-out,errored
 ```
 
+### Force condition
+
+:material-flag: `--force-condition` · :material-sign-direction: Default: `false`
+
+Enables/disables the [FORCE CONDITION](../../mutations/force_condition.md) mutant type.
+
+```shell
+gremlins unleash --force-condition
+```
+
 ### Increment decrement
 
 :material-flag: `--increment-decrement` · :material-sign-direction: Default: `true`

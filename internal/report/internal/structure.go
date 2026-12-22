@@ -203,6 +203,7 @@ type MutatorType struct {
 	ArithmeticBase           int `json:"arithmetic_base,omitempty"`
 	ConditionalsNegation     int `json:"conditionals_negation,omitempty"`
 	ConditionalsBoundary     int `json:"conditionals_boundary,omitempty"`
+	ForceCondition           int `json:"force_condition,omitempty"`
 	IncrementDecrement       int `json:"increment_decrement,omitempty"`
 	InvertAssignments        int `json:"invert_assignments,omitempty"`
 	InvertBitwise            int `json:"invert_bitwise,omitempty"`

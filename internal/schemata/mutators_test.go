@@ -143,6 +143,26 @@ var fixtures = []fixture{
 		prints:   []string{"Mask: [7 18446744073709551615]", "Third: [1 0]", "Neg: -32", "Typed: 13", "Len: 5"},
 	},
 	{
+		name: "conditions",
+		mutators: []mutator.Type{
+			mutator.ForceCondition, mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.InvertLogical,
+		},
+		mutants: map[string]int{
+			// Not true where it would run forever, and not what it already is.
+			"Greater FORCE_CONDITION": 2, "Chain FORCE_CONDITION": 4, "Sum FORCE_CONDITION": 3,
+			"Constant FORCE_CONDITION": 3, "Glued FORCE_CONDITION": 3, "Named FORCE_CONDITION": 4,
+			// Its ok would be unused.
+			"Post FORCE_CONDITION": 0,
+		},
+		silent: map[string]int{
+			// Conditions that are never true, forced to false.
+			"Named FORCE_CONDITION": 1, "Constant FORCE_CONDITION": 1,
+			// Neither a > 4 nor a < 0 holds for 1, and adding 0 is the same as not.
+			"Within CONDITIONALS_BOUNDARY": 1, "Sum CONDITIONALS_BOUNDARY": 1,
+		},
+		prints: []string{"f g f Once: [1 0]", "f f Init: [-3 4]"},
+	},
+	{
 		// ARITHMETIC_BASE and the others are for the sites nested in a return.
 		name: "returns",
 		mutators: []mutator.Type{

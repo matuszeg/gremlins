@@ -496,7 +496,7 @@ func TestNewRewriterRefusesOtherNodes(t *testing.T) {
 // call must not fuse with the keyword, so the schema still type-checks.
 func TestNewRewriterAfterKeyword(t *testing.T) {
 	t.Parallel()
-	src := []byte("package A\nfunc X2z() {\na :=1\n  if+a !=000{ }} ")
+	src := []byte("package A\nfunc X2z() {\na :=1\n  switch+a !=000{ }} ")
 	fset := token.NewFileSet()
 	f, info := typeCheck(t, fset, "p.go", src)
 	sites := discoverGrouped(fset.File(f.Pos()), f, info)
@@ -505,8 +505,8 @@ func TestNewRewriterAfterKeyword(t *testing.T) {
 	if len(errs) != 0 {
 		t.Fatalf("SiteErrors: %v", errs)
 	}
-	if !strings.Contains(string(out), "if "+testPrefix) {
-		t.Errorf("the helper call is not kept apart from if:\n%s", out)
+	if !strings.Contains(string(out), "switch "+testPrefix) {
+		t.Errorf("the helper call is not kept apart from switch:\n%s", out)
 	}
 	files := map[string][]byte{"p.go": out, "helpers.go": helperFile(t, h, "A", testPrefix)}
 	if _, _, err := checkPackage(token.NewFileSet(), files); err != nil {

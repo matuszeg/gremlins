@@ -459,6 +459,21 @@
           },
           "additionalProperties": false
         },
+        "force-condition": {
+          "title": "The force-condition Schema",
+          "type": "object",
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
         "increment-decrement": {
           "title": "The increment-decrement Schema",
           "type": "object",

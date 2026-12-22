@@ -67,8 +67,11 @@ func TestReturnBoolMutants(t *testing.T) {
 			want: []string{`RETURN_BOOL "x > 0" -> "true"`, `RETURN_BOOL "x > 0" -> "false"`},
 		},
 		"a constant becomes only the other one": {
-			src:  "package a\n\nfunc F() bool {\n\tif g() {\n\t\treturn true\n\t}\n\treturn false\n}\n",
-			want: []string{`RETURN_BOOL "true" -> "false"`, `RETURN_BOOL "false" -> "true"`},
+			src: "package a\n\nfunc F() bool {\n\tif g() {\n\t\treturn true\n\t}\n\treturn false\n}\n",
+			want: []string{
+				`FORCE_CONDITION "g()" -> "true"`, `FORCE_CONDITION "g()" -> "false"`,
+				`RETURN_BOOL "true" -> "false"`, `RETURN_BOOL "false" -> "true"`,
+			},
 		},
 		"an expression right after the keyword": {
 			src:  "package a\n\nfunc F(x int) bool { return(x > 0) }\n",
@@ -102,6 +105,49 @@ func TestReturnBoolMutants(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if diff := cmp.Diff(tc.want, statementEdits(t, tc.src)); diff != "" {
+				t.Errorf("statement mutants (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestForceConditionMutants(t *testing.T) {
+	t.Parallel()
+	testCases := map[string]struct {
+		stmt string
+		want []string
+	}{
+		"an if becomes true and false": {
+			stmt: "if x := g(); x > 0 && ok {}",
+			want: []string{`FORCE_CONDITION "x > 0 && ok" -> "true"`, `FORCE_CONDITION "x > 0 && ok" -> "false"`},
+		},
+		"an else if has its own": {
+			stmt: "if a {} else if b {} else {}",
+			want: []string{
+				`FORCE_CONDITION "a" -> "true"`, `FORCE_CONDITION "a" -> "false"`,
+				`FORCE_CONDITION "b" -> "true"`, `FORCE_CONDITION "b" -> "false"`,
+			},
+		},
+		"a constant becomes only the other one": {
+			stmt: "if true {}; if false {}; for false {}",
+			want: []string{`FORCE_CONDITION "true" -> "false"`, `FORCE_CONDITION "false" -> "true"`},
+		},
+		"a condition right after its keyword": {
+			stmt: "if(a) {}; for(b) {}",
+			want: []string{`FORCE_CONDITION "(a)" -> " true"`, `FORCE_CONDITION "(a)" -> " false"`, `FORCE_CONDITION "(b)" -> " false"`},
+		},
+		"a loop becomes only false": {
+			stmt: "for i := 0; i < 3; i++ {}; for true {}",
+			want: []string{`FORCE_CONDITION "i < 3" -> "false"`, `FORCE_CONDITION "true" -> "false"`},
+		},
+		"no condition": {
+			stmt: "for {}; for i := 0; ; i++ {}; for range xs {}; switch { case a: }",
+		},
+	}
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if diff := cmp.Diff(tc.want, statementEdits(t, "package a\n\nfunc F() { "+tc.stmt+" }\n")); diff != "" {
 				t.Errorf("statement mutants (-want +got):\n%s", diff)
 			}
 		})

@@ -24,6 +24,7 @@ var mutationEnabled = map[mutator.Type]bool{
 	mutator.ArithmeticBase:           true,
 	mutator.ConditionalsBoundary:     true,
 	mutator.ConditionalsNegation:     true,
+	mutator.ForceCondition:           false,
 	mutator.IncrementDecrement:       true,
 	mutator.InvertAssignments:        true,
 	mutator.InvertBitwise:            true,

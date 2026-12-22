@@ -45,6 +45,14 @@ func StatementMutations(file *token.File, root ast.Node) map[ast.Node][]Statemen
 			boolReturns(mutations, file, n.Type, n.Body)
 		case *ast.FuncLit:
 			boolReturns(mutations, file, n.Type, n.Body)
+		case *ast.IfStmt:
+			forcedCondition(mutations, file, n, n.If, token.IF, n.Cond, "true", "false")
+		case *ast.ForStmt:
+			// Forced true, the loop would never end. One without a condition has
+			// nothing to force.
+			if n.Cond != nil {
+				forcedCondition(mutations, file, n, n.For, token.FOR, n.Cond, "false")
+			}
 		}
 
 		return true
@@ -71,7 +79,7 @@ func boolReturns(mutations map[ast.Node][]StatementMutation, file *token.File, f
 			}
 			expr := n.Results[0]
 			for _, constant := range []string{"true", "false"} {
-				if id, ok := expr.(*ast.Ident); ok && id.Name == constant {
+				if isConstant(expr, constant) {
 					continue
 				}
 				mutations[n] = append(mutations[n], StatementMutation{
@@ -83,6 +91,27 @@ func boolReturns(mutations map[ast.Node][]StatementMutation, file *token.File, f
 
 		return true
 	})
+}
+
+// forcedCondition makes cond, the condition of the statement n that starts with
+// keyword at pos, each of constants, but the one it already is.
+func forcedCondition(mutations map[ast.Node][]StatementMutation, file *token.File, n ast.Node, pos token.Pos, keyword token.Token, cond ast.Expr, constants ...string) {
+	for _, constant := range constants {
+		if isConstant(cond, constant) {
+			continue
+		}
+		mutations[n] = append(mutations[n], StatementMutation{
+			Type: mutator.ForceCondition, Pos: pos, End: cond.End(),
+			Edits: []mutator.Edit{replaced(file, cond, pos, keyword, constant)},
+		})
+	}
+}
+
+// isConstant reports whether expr is constant, true or false, as written.
+func isConstant(expr ast.Expr, constant string) bool {
+	id, ok := expr.(*ast.Ident)
+
+	return ok && id.Name == constant
 }
 
 // replaced is the edit of expr into text, with a space where expr followed the

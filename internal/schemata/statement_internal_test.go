@@ -153,3 +153,62 @@ func TestReturnForm(t *testing.T) {
 		})
 	}
 }
+
+// TestForcedForm checks the text a condition becomes, and the sites refused.
+func TestForcedForm(t *testing.T) {
+	t.Parallel()
+	const src = "package p\n\nfunc F(a int) { if a := a; a > 2 { a = 1 }; for ; a > 3 ; a-- {} }\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := fset.File(f.Pos())
+	edit := func(cond, text string) []Edit {
+		from := file.Pos(strings.Index(src, cond))
+
+		return []Edit{{Text: text, From: from, To: from + token.Pos(len(cond))}}
+	}
+	const fc = mutator.ForceCondition
+	for name, tc := range map[string]struct {
+		cond, want, refusal string
+		muts                []Mutant
+	}{
+		"if": {
+			cond: "a > 2",
+			muts: []Mutant{{ID: 3, Type: fc, Edits: edit("a > 2", "true")}, {ID: 4, Type: fc, Edits: edit("a > 2", "false")}},
+			want: "if a := a; (zXor(4, true) == true && (zXor(3, false) == true || (a > 2))) { a = 1 }",
+		},
+		"for, a space before the constant": {
+			cond: "a > 3", muts: []Mutant{{ID: 1, Type: fc, Edits: edit("a > 3", " false")}},
+			want: "for ; (zXor(1, true) == true && (a > 3)) ; a-- {}",
+		},
+		"true with a space before it": {
+			cond: "a > 3", muts: []Mutant{{ID: 1, Type: fc, Edits: edit("a > 3", " true")}},
+			want: "for ; (zXor(1, false) == true || (a > 3)) ; a-- {}",
+		},
+		"another mutator": {
+			cond: "a > 2", muts: []Mutant{{ID: 1, Type: mutator.ReturnBool, Edits: edit("a > 2", "true")}},
+			refusal: "no form for RETURN_BOOL",
+		},
+		"no ID":     {cond: "a > 2", muts: []Mutant{{Type: fc, Edits: edit("a > 2", "true")}}, refusal: "IDs start at 1"},
+		"two edits": {cond: "a > 2", muts: []Mutant{{ID: 1, Type: fc, Edits: append(edit("a > 2", "true"), edit("a = 1", "")...)}}, refusal: "not of the condition"},
+		"not from its start": {
+			cond: "a > 2", muts: []Mutant{{ID: 1, Type: fc, Edits: edit("> 2", "true")}}, refusal: "not of the condition",
+		},
+		"not to its end": {
+			cond: "a > 2", muts: []Mutant{{ID: 1, Type: fc, Edits: edit("a >", "true")}}, refusal: "not of the condition",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rw := NewRewriter(nil, []*ast.File{f}, "z", &HelperSet{})
+			got, err := rw(Site{Node: smallestStatement(f, edit(tc.cond, "")), Muts: tc.muts}, func(n ast.Node) string {
+				return src[file.Offset(n.Pos()):file.Offset(n.End())]
+			})
+			if got != tc.want || (tc.refusal != "") != errors.Is(err, ErrUnsupported) || err != nil && !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("got %q, %v; want %q, refusal %q", got, err, tc.want, tc.refusal)
+			}
+		})
+	}
+}

@@ -240,6 +240,8 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.ConditionalsNegation++
 	case mutator.ConditionalsBoundary:
 		rep.mutatorStatistics.ConditionalsBoundary++
+	case mutator.ForceCondition:
+		rep.mutatorStatistics.ForceCondition++
 	case mutator.IncrementDecrement:
 		rep.mutatorStatistics.IncrementDecrement++
 	case mutator.InvertAssignments:

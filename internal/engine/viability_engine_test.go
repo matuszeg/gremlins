@@ -120,7 +120,11 @@ func TestAMutationThatAlwaysCompilesIsNotAskedAboutViability(t *testing.T) {
 	}
 	sys := fstest.MapFS{"geq.go": {Data: src}}
 	mod := gomodule.GoModule{Name: "example.com", Root: ".", CallingDir: "."}
-	viperSet(map[string]any{configuration.UnleashDryRunKey: true})
+	viperSet(map[string]any{
+		configuration.UnleashDryRunKey: true,
+		// Its fixture has an if, whose constant could leave a variable unused.
+		configuration.MutantTypeEnabledKey(mutator.ForceCondition): false,
+	})
 	defer viperReset()
 
 	via := &recordingViability{asked: map[string]bool{}}
