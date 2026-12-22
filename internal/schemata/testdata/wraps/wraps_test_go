@@ -15,7 +15,6 @@ func show(name string, f func() any) {
 	fmt.Printf("%s: %v\n", name, f())
 }
 
-
 func say(name string, v int) func() int {
 	return func() int { fmt.Print(name, " "); return v }
 }
