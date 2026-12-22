@@ -966,6 +966,41 @@ func TestReportToFile(t *testing.T) {
 	})
 }
 
+// Every mutator type has its own count in the report, so a type added without
+// one shows up here.
+func TestReportCountsEachMutatorType(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "findings.json")
+	viper.Set(configuration.UnleashOutputKey, output)
+	defer viper.Reset()
+	mutants := make([]mutator.Mutator, 0, len(mutator.Types))
+	for i, mt := range mutator.Types {
+		mutants = append(mutants, stubMutant{status: mutator.Killed, mutantType: mt, position: newPosition("file.go", i+1, 1)})
+	}
+
+	if err := report.Do(report.Results{Module: "example.com/go/module", Mutants: mutants}); err != nil {
+		t.Fatal(err)
+	}
+	//nolint:gosec // the test's own output file
+	file, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Stats map[string]int `json:"mutator_statistics"`
+	}
+	if err := json.Unmarshal(file, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Stats) != len(mutator.Types) {
+		t.Errorf("%d types counted, want %d: %v", len(got.Stats), len(mutator.Types), got.Stats)
+	}
+	for name, n := range got.Stats {
+		if n != 1 {
+			t.Errorf("%s counted %d times, want 1", name, n)
+		}
+	}
+}
+
 // An agent pipes the report, so "-" writes it to standard output and nowhere else.
 func TestReportToStdout(t *testing.T) {
 	defer viper.Reset()
@@ -1046,10 +1081,12 @@ type stubMutant struct {
 	pkg            string
 	function       string
 	position       token.Position
+	endPosition    token.Position
 	status         mutator.Status
 	mutantType     mutator.Type
 	originSnippet  []byte
 	mutatedSnippet []byte
+	change         mutator.Change
 	testsRun       []string
 	killedBy       []string
 	retried        bool
@@ -1092,6 +1129,9 @@ func (s stubMutant) Position() token.Position {
 }
 
 func (s stubMutant) EndPosition() token.Position {
+	if s.endPosition.IsValid() {
+		return s.endPosition
+	}
 	p := s.position
 	p.Column++
 
@@ -1118,8 +1158,14 @@ func (stubMutant) Apply(_ string) (string, error) {
 	panic("implement me")
 }
 
+func (stubMutant) Edits() []mutator.Edit { return nil }
+
 func (s stubMutant) OrigSnippet() []byte {
 	return s.originSnippet
+}
+
+func (s stubMutant) Change() mutator.Change {
+	return s.change
 }
 
 func (s stubMutant) MutatedSnippet() []byte {
@@ -1493,43 +1539,43 @@ func TestReportVerdict(t *testing.T) {
 	testCases := map[string]struct {
 		results    report.Results
 		efficacy   float64
-		want       internal.Verdict
+		want       *internal.Verdict
 		wantCIFile bool
 	}{
 		"a passing run": {
 			results:    ciOutputResults(),
-			want:       internal.Verdict{Pass: true, Tested: 5, MatchedFiles: 1},
+			want:       &internal.Verdict{Pass: true, Tested: 5, MatchedFiles: 1},
 			wantCIFile: true,
 		},
 		"a run below a threshold says which and exits with its code": {
 			results:    ciOutputResults(),
 			efficacy:   90,
-			want:       internal.Verdict{Reasons: []string{"below efficacy-threshold"}, ExitCode: 10, Tested: 5, MatchedFiles: 1},
+			want:       &internal.Verdict{Reasons: []string{"below efficacy-threshold"}, ExitCode: 10, Tested: 5, MatchedFiles: 1},
 			wantCIFile: true,
 		},
 		// An empty run still writes the report, so it cannot be mistaken for a missing one.
 		"a run with no mutants": {
-			want: internal.Verdict{Pass: true},
+			want: &internal.Verdict{Pass: true},
 		},
 		"a diff that matched no file": {
 			results: report.Results{DiffUnmatched: []string{"a.go"}},
-			want:    internal.Verdict{Reasons: []string{"the diff matched no file"}, ExitCode: 20},
+			want:    &internal.Verdict{Reasons: []string{"the diff matched no file"}, ExitCode: 20},
 		},
 		// The report and the process agree on a --mutant run's verdict.
 		"a --mutant run takes its mutants' verdict": {
 			results:    mutantRunResults(mutator.Lived),
-			want:       internal.Verdict{Reasons: []string{"a mutant lived"}, ExitCode: 13, Tested: 1, MatchedFiles: 1},
+			want:       &internal.Verdict{Reasons: []string{"a mutant lived"}, ExitCode: 13, Tested: 1, MatchedFiles: 1},
 			wantCIFile: true,
 		},
 		"a --mutant run's verdict wins over a threshold's": {
 			results:    mutantRunResults(mutator.Lived),
 			efficacy:   50,
-			want:       internal.Verdict{Reasons: []string{"a mutant lived"}, ExitCode: 13, Tested: 1, MatchedFiles: 1},
+			want:       &internal.Verdict{Reasons: []string{"a mutant lived"}, ExitCode: 13, Tested: 1, MatchedFiles: 1},
 			wantCIFile: true,
 		},
 		"a --mutant run whose mutants were killed passes": {
 			results:    mutantRunResults(mutator.Killed, mutator.Killed),
-			want:       internal.Verdict{Pass: true, Tested: 2, MatchedFiles: 1},
+			want:       &internal.Verdict{Pass: true, Tested: 2, MatchedFiles: 1},
 			wantCIFile: true,
 		},
 	}

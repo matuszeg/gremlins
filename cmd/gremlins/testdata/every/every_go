@@ -39,7 +39,36 @@ func Sum(n int) int {
 	return s
 }
 
+// Even is tested with an even number only, so its return true mutant lives.
+func Even(n int) bool {
+	return n%2 == 0
+}
+
 // Unused is never called by a test: its mutant is NOT COVERED.
 func Unused(a, b int) int {
 	return a * b
+}
+
+const unit = 6
+
+// Scaled holds sites in constant expressions, typed and not.
+func Scaled(v uint8) (int, uint8, bool) {
+	n := unit*2 + 1
+	var mask uint8 = 1<<3 - 1
+
+	return n, v & mask, unit > 5
+}
+
+// Sign holds constants whose mutants don't compile: an equal case and key, a
+// division by zero and an index past the end.
+func Sign(x int, a [4]int) (string, string, int, int) {
+	name := "zero"
+	switch x {
+	case -1:
+		name = "neg"
+	case 1:
+		name = "pos"
+	}
+
+	return name, map[int]string{-1: "neg", 1: "pos"}[x], x / (4 | 1), a[unit&1]
 }

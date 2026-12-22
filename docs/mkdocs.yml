@@ -53,6 +53,7 @@ nav:
             - usage/commands/unleash/workers.md
             - usage/commands/unleash/progress.md
             - usage/commands/unleash/schemata.md
+          - usage/commands/merge.md
       - usage/configuration.md
       - usage/nomutant-directive.md
       - Coding agents: usage/agents.md
@@ -69,6 +70,7 @@ nav:
           - usage/mutations/invert_loop.md
           - usage/mutations/invert_negatives.md
           - usage/mutations/remove_self_assignments.md
+          - usage/mutations/return_bool.md
       - Continuous integration:
           - usage/ci/github-action.md
           - usage/ci/docker.md

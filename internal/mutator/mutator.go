@@ -154,6 +154,7 @@ const (
 	InvertLoopControl
 	InvertNegatives
 	RemoveSelfAssignments
+	ReturnBool
 )
 
 // Types allows to iterate over Type.
@@ -169,6 +170,7 @@ var Types = []Type{
 	InvertLoopControl,
 	InvertNegatives,
 	RemoveSelfAssignments,
+	ReturnBool,
 }
 
 func (mt Type) String() string {
@@ -195,6 +197,8 @@ func (mt Type) String() string {
 		return "INVERT_BITWISE_ASSIGNMENTS"
 	case RemoveSelfAssignments:
 		return "REMOVE_SELF_ASSIGNMENTS"
+	case ReturnBool:
+		return "RETURN_BOOL"
 
 	default:
 		panic("this should not happen")
@@ -213,6 +217,19 @@ type RenamedType struct {
 var RenamedTypes = []RenamedType{
 	{Old: "INVERT_BWASSIGN", Type: InvertBitwiseAssignments},
 	{Old: "INVERT_LOOPCTRL", Type: InvertLoopControl},
+}
+
+// Change is the edit a Mutator makes to its source file: Text takes the place
+// of Source[From:To].
+type Change struct {
+	// File is the file that is changed, whatever a //line directive in it
+	// says. Like the name in a Position, it is relative to the directory the
+	// run started in.
+	File string
+	Text string
+	// Source is the file as it was when the Mutator was found.
+	Source   []byte
+	From, To int
 }
 
 // Mutator represents a possible mutation of the source code.
@@ -242,11 +259,16 @@ type Mutator interface {
 	// we can consider a refactoring to remove its use and only use Mutator.Pos.
 	Position() token.Position
 
-	// EndPosition returns the token.Position where the mutated token ends.
+	// EndPosition returns the token.Position where the mutated token, or the
+	// mutated part of a statement, ends.
 	EndPosition() token.Position
 
 	// Pos returns the token.Pos of the Mutator.
 	Pos() token.Pos
+
+	// Edits returns the source edits that make the mutant of a statement, in
+	// source order, or nil for the mutant that swaps the token at Position.
+	Edits() []Edit
 
 	// Pkg returns the package where the Mutator is fount.
 	Pkg() string
@@ -269,6 +291,9 @@ type Mutator interface {
 
 	// MutatedSnippet returns the mutated code snippet around the mutation point.
 	MutatedSnippet() []byte
+
+	// Change returns what the Mutator changes in its source file.
+	Change() Change
 
 	// TestsRun returns the tests that were run against the Mutator, empty when
 	// the whole test suite of its package ran.
