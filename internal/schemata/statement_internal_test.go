@@ -201,12 +201,12 @@ func TestBreakForms(t *testing.T) {
 	}{
 		"the label, for every mutant": {site: loop, want: "l: for range s { if s == nil { continue }; f(s); g(s) }"},
 		"the end of the body": {
-			site: body, want: "{ if s == nil { continue }; f(s); g(s) ; if zActive == 5 { break };  }",
+			site: body, want: "{ if s == nil { continue }; f(s); g(s) ; if zActive == 5 { zReached(); break };  }",
 		},
-		"a continue": {site: branch, want: "if zActive == 5 { break l }; continue"},
+		"a continue": {site: branch, want: "if zActive == 5 { zReached(); break l }; continue"},
 		"a continue with another mutant": {
 			site: with(branch, Mutant{ID: 4, Type: inv}, branch.Muts[0]),
-			want: "if zActive == 5 { break l }; if zXor(4, false) { break } else { continue }",
+			want: "if zActive == 5 { zReached(); break l }; if zXor(4, false) { break } else { continue }",
 		},
 		"a continue with a mutant of no form": {
 			site: with(branch, branch.Muts[0], Mutant{ID: 4, Type: mutator.ReturnBool}), refusal: "no form for RETURN_BOOL",

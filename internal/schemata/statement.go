@@ -175,7 +175,7 @@ func breakEdit(s Site) (int, Edit, error) {
 
 // when returns a one-line if that does what text says when the mutant id is on.
 func (r *rewriter) when(id int, text string) string {
-	return fmt.Sprintf("if %sActive == %d { %s }; ", r.prefix, id, text)
+	return fmt.Sprintf("if %[1]sActive == %[2]d { %[1]sReached(); %[3]s }; ", r.prefix, id, text)
 }
 
 // edited returns the source of n with edits made.
