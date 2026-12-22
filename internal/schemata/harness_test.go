@@ -35,7 +35,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,9 +53,10 @@ import (
 // with every mutant, and each mutant's plain build, as test binaries. It is
 // saved as JSON for the processes `go test -fuzz` starts.
 type harness struct {
-	// Original and Schema are the binaries without and with the mutants.
-	Original, Schema string
-	Mutants          []harnessMutant
+	// Original is the binary without the mutants. Schema and Plain hold them all,
+	// Plain as the engine's Apply writes them, and GREMLINS_MUTANT picks one.
+	Original, Schema, Plain string
+	Mutants                 []harnessMutant
 	// Refused are the mutants the schema has no form for, counted by "Function TYPE".
 	Refused map[string]int
 	// Calls are the functions the worker can call with random values, in the
@@ -64,14 +64,12 @@ type harness struct {
 	Calls []harnessCall
 }
 
-// harnessMutant is one mutant: ID switches it on in the schema, and Plain is the
-// binary of the source as the engine's Apply mutates it.
+// harnessMutant is one mutant: ID switches it on.
 type harnessMutant struct {
 	ID       int
 	Type     mutator.Type
 	Function string
 	Line     int
-	Plain    string
 }
 
 func (m harnessMutant) String() string {
@@ -209,23 +207,18 @@ func buildHarness(fx fixture, dir string) (*harness, error) {
 		return nil, err
 	}
 
-	h.Mutants = make([]harnessMutant, len(plan.Placed))
-	errs := make([]error, len(plan.Placed))
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
-	for i, p := range plan.Placed {
-		wg.Go(func() {
-			slots <- struct{}{}
-			defer func() { <-slots }()
-			m := harnessMutant{ID: p.ID, Type: p.Mutator.Type(), Function: p.Mutator.Function(), Line: p.Mutator.Position().Line}
-			m.Plain, errs[i] = buildPlain(mod.Root, filepath.Join(dir, strconv.Itoa(p.ID)), p.Mutator)
-			h.Mutants[i] = m
+	for _, p := range plan.Placed {
+		h.Mutants = append(h.Mutants, harnessMutant{
+			ID: p.ID, Type: p.Mutator.Type(), Function: p.Mutator.Function(), Line: p.Mutator.Position().Line,
 		})
 	}
-	wg.Wait()
+	h.Plain, err = buildPlain(fx, mod.Root, filepath.Join(dir, "plain"), plan.Placed)
 
-	return h, errors.Join(errs...)
+	return h, err
 }
+
+// noCopy is the line of the worker that says its binary holds one package.
+const noCopy = `const workerCopy = ""`
 
 // writeFixture writes fx's files and the worker into dir, and returns the
 // functions the worker can call.
@@ -250,7 +243,7 @@ func writeFixture(fx fixture, dir string) ([]harnessCall, error) {
 	for _, c := range calls {
 		fmt.Fprintf(&list, "\t%s,\n", c.Name)
 	}
-	list.WriteString("}\n")
+	list.WriteString("}\n\n" + noCopy + "\n")
 	files["worker_test.go"] = append(
 		bytes.Replace(files["worker_test.go"], []byte("\npackage fixture"), []byte("\npackage "+fx.name), 1), list.Bytes()...)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -265,28 +258,68 @@ func writeFixture(fx fixture, dir string) ([]harnessCall, error) {
 	return calls, nil
 }
 
-// buildPlain builds the test binary of the module at root with m applied, as the
-// per-mutant runner does.
-func buildPlain(root, dir string, m mutator.Mutator) (string, error) {
-	if err := os.Mkdir(dir, 0o700); err != nil { //nolint:gosec // G703: under the harness's own directory
-		return "", err
+// buildPlain builds one test binary of the module at root with each mutant of
+// placed applied, as the per-mutant runner does, and returns its path. Each is a
+// package of its own in a module at dir, and GREMLINS_MUTANT picks the one whose
+// tests run, by its ID: linking a binary per mutant took most of the harness's
+// time.
+func buildPlain(fx fixture, root, dir string, placed []schemata.Placed) (string, error) {
+	files := map[string][]byte{}
+	for _, name := range []string{"go.mod", fx.name + "_test.go", "worker_test.go"} {
+		data, err := os.ReadFile(filepath.Join(root, name)) //nolint:gosec // G304: a file writeFixture wrote
+		if err != nil {
+			return "", err
+		}
+		files[name] = data
 	}
-	m.SetWorkdir(root)
-	overlay, err := m.Apply(dir)
-	if err != nil {
+	var imports, tests strings.Builder
+	for _, p := range placed {
+		id := strconv.Itoa(p.ID)
+		pkg := filepath.Join(dir, "m"+id)
+		if err := os.MkdirAll(pkg, 0o700); err != nil { //nolint:gosec // G703: under the harness's own directory
+			return "", err
+		}
+		p.Mutator.SetWorkdir(root)
+		if _, err := p.Mutator.Apply(pkg); err != nil {
+			return "", err
+		}
+		worker := bytes.Replace(files["worker_test.go"], []byte(noCopy), []byte("const workerCopy = "+strconv.Quote(id)), 1)
+		// Not test files here, as another package calls their tests.
+		if err := errors.Join(
+			os.WriteFile(filepath.Join(pkg, "print.go"), files[fx.name+"_test.go"], 0o600), //nolint:gosec // G703: as above
+			os.WriteFile(filepath.Join(pkg, "worker.go"), worker, 0o600),                   //nolint:gosec // G703: as above
+		); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&imports, "\tm%s %q\n", id, fx.name+"/m"+id)
+		fmt.Fprintf(&tests, "\t%q: {m%s.TestPrint, m%s.TestWorker},\n", id, id, id)
+	}
+	main := "package plain\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n" + imports.String() + ")\n\n" +
+		"var tests = map[string][2]func(*testing.T){\n" + tests.String() + "}\n\n" +
+		"func TestPrint(t *testing.T)  { tests[os.Getenv(\"GREMLINS_MUTANT\")][0](t) }\n" +
+		"func TestWorker(t *testing.T) { tests[os.Getenv(\"GREMLINS_MUTANT\")][1](t) }\n"
+	if err := errors.Join(
+		os.WriteFile(filepath.Join(dir, "go.mod"), files["go.mod"], 0o600),     //nolint:gosec // G703: as above
+		os.WriteFile(filepath.Join(dir, "plain_test.go"), []byte(main), 0o600), //nolint:gosec // G703: as above
+	); err != nil {
 		return "", err
 	}
 	bin := filepath.Join(dir, "plain.test")
-	if err := buildTestBinary(root, bin, "-overlay="+overlay); err != nil {
-		return "", fmt.Errorf("%s at %s: %w", m.Type(), m.Position(), err)
+	if err := buildTestBinary(dir, bin); err != nil {
+		return "", err
+	}
+	// Every package is initialised whichever one runs.
+	cmd := exec.Command(bin, "-test.run=^$") //nolint:gosec // G204: the binary just built
+	cmd.Env = withoutMutant()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("a mutant of a package-level variable or of init ends the program: %w\n%s", err, out)
 	}
 
 	return bin, nil
 }
 
-func buildTestBinary(dir, bin string, flags ...string) error {
-	args := append([]string{"test", "-c", "-ldflags=-w", "-o", bin}, flags...)
-	cmd := exec.Command("go", append(args, ".")...) //nolint:gosec // G204: the harness's own arguments
+func buildTestBinary(dir, bin string) error {
+	cmd := exec.Command("go", "test", "-c", "-ldflags=-w", "-o", bin, ".") //nolint:gosec // G204: the harness's own arguments
 	cmd.Dir = dir
 	cmd.Env = append(withoutMutant(), "GOWORK=off", "GOFLAGS=", "PWD="+dir)
 	if out, err := cmd.CombinedOutput(); err != nil {

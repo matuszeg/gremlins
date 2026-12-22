@@ -152,7 +152,7 @@ func (c *fuzzCall) check(t *testing.T, vals string) {
 	// Together, so that the compared results come from the same moment.
 	asks := []workerKey{{bin: c.h.Original}, {bin: c.h.Schema}}
 	for _, m := range c.mutants {
-		asks = append(asks, workerKey{bin: m.Plain}, workerKey{bin: c.h.Schema, id: m.ID})
+		asks = append(asks, workerKey{bin: c.h.Plain, id: m.ID}, workerKey{bin: c.h.Schema, id: m.ID})
 	}
 	got := workers.askAll(t, asks, line, quick)
 	original := got[0]
