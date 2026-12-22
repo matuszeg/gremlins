@@ -1626,6 +1626,16 @@ gremlins unleash --timeout-max=2m
     indicate an issue.
 [//]: # (@formatter:on)
 
+### Unwrap error
+
+:material-flag: `--unwrap-error` · :material-sign-direction: Default: `false`
+
+Enables/disables the [UNWRAP ERROR](../../mutations/unwrap_error.md) mutant type.
+
+```shell
+gremlins unleash --unwrap-error
+```
+
 ### Workers
 
 :material-flag: `--workers` · :material-sign-direction: Default: `0`

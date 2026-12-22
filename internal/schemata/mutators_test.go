@@ -143,6 +143,15 @@ var fixtures = []fixture{
 		prints:   []string{"Mask: [7 18446744073709551615]", "Third: [1 0]", "Neg: -32", "Typed: 13", "Len: 5"},
 	},
 	{
+		name:     "wraps",
+		mutators: []mutator.Type{mutator.UnwrapError},
+		mutants: map[string]int{
+			"One UNWRAP_ERROR": 1, "Two UNWRAP_ERROR": 2, "Indexed UNWRAP_ERROR": 1, "Raw UNWRAP_ERROR": 2,
+			"In UNWRAP_ERROR": 2, "Nested UNWRAP_ERROR": 2,
+		},
+		prints: []string{"One: load \"x\": a true false", "Two: a (2): b true true", "Global: global: a true false"},
+	},
+	{
 		// ARITHMETIC_BASE and the others are for the sites nested in a return.
 		name: "returns",
 		mutators: []mutator.Type{

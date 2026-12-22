@@ -117,6 +117,8 @@ mutants:
     enabled: true
   return-bool:
     enabled: false
+  unwrap-error:
+    enabled: false
 
 ```
 

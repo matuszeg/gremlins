@@ -3,6 +3,11 @@
 // which operands ran, in what order, and how often.
 package operands
 
+import (
+	"errors"
+	"fmt"
+)
+
 type node struct{ x, y int }
 
 // Guard must not read p.x when p is nil.
@@ -185,4 +190,11 @@ rows:
 		}
 	}
 	return n
+}
+
+// Wrap has operands before and after the error it wraps.
+func Wrap(a, b func() int) string {
+	inner := errors.New("inner")
+	err := fmt.Errorf("%d %w %d", a(), inner, b())
+	return fmt.Sprint(err, " ", errors.Is(err, inner))
 }

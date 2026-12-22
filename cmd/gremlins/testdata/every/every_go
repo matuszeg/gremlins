@@ -1,5 +1,10 @@
 package every
 
+import (
+	"errors"
+	"fmt"
+)
+
 // Ops has a site for every mutator.
 func Ops(a, b int, ok, on bool, xs []int) (int, bool) {
 	s := a + b
@@ -42,6 +47,18 @@ func Sum(n int) int {
 // Even is tested with an even number only, so its return true mutant lives.
 func Even(n int) bool {
 	return n%2 == 0
+}
+
+// ErrOdd is wrapped by Half.
+var ErrOdd = errors.New("odd")
+
+// Half's error is tested for its chain.
+func Half(n int) (int, error) {
+	if n%2 != 0 {
+		return 0, fmt.Errorf("half of %d: %w", n, ErrOdd)
+	}
+
+	return n / 2, nil
 }
 
 // Unused is never called by a test: its mutant is NOT COVERED.

@@ -117,6 +117,7 @@ func excludingRun(t *testing.T, src, patterns string, codeData engine.CodeData) 
 		configuration.UnleashDryRunKey:                             true,
 		configuration.UnleashExcludeCalls:                          []string{patterns},
 		configuration.MutantTypeEnabledKey(mutator.ArithmeticBase): true,
+		configuration.MutantTypeEnabledKey(mutator.UnwrapError):    true,
 	})
 	defer viperReset()
 	excluded, err := exclusion.NewCalls()
@@ -213,6 +214,18 @@ func TestExcludeCallsWarnsOfAPatternThatMissesTheImportPath(t *testing.T) {
 				t.Errorf("want the warning: %t, got %q", tc.want, logged)
 			}
 		})
+	}
+}
+
+// A mutant made by an edit is excluded like one of a token.
+func TestExcludeCallsSkipsAWrappedErrorInTheCall(t *testing.T) {
+	const src = "package calls\n\nimport (\n\t\"fmt\"\n\t\"log/slog\"\n)\n\n" +
+		"func F(err error) {\n\tslog.Error(\"m\", \"err\", fmt.Errorf(\"%w\", err))\n}\n"
+	mutants, _ := excludingRun(t, src, "log/slog.*", engine.CodeData{})
+
+	want := mutator.Outcome{Reason: mutator.ReasonExcludedCall, Detail: "log/slog.Error"}
+	if len(mutants) != 1 || mutants[0].Type() != mutator.UnwrapError || mutants[0].Status() != mutator.Skipped || mutants[0].Outcome() != want {
+		t.Errorf("want one UNWRAP_ERROR SKIPPED with %+v, got %s", want, describe(mutants))
 	}
 }
 

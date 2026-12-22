@@ -93,7 +93,7 @@ make clean
   `ConditionalsNegation`, `IncrementDecrement`, `InvertAssignments`,
   `InvertBitwise`, `InvertBitwiseAssignments`, `InvertLogical`,
   `InvertLoopControl`, `InvertNegatives`, `RemoveSelfAssignments`,
-  `ReturnBool`
+  `ReturnBool`, `UnwrapError`
 - Status values: `NotCovered`, `Runnable`, `Skipped`, `Lived`,
   `Killed`, `NotViable`, `TimedOut`
 - Each mutator implements: `Apply(dir)` (writes the mutated file and a

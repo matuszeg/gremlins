@@ -239,7 +239,9 @@ func writeFixture(fx fixture, dir string) ([]harnessCall, error) {
 		if err != nil {
 			return nil, err
 		}
-		files[name] = data
+		// Git may check it out with CRLF on Windows, where the engine makes no
+		// UNWRAP_ERROR mutant in a raw string of more than one line.
+		files[name] = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 	}
 	calls, err := workerCalls(fx, files[fx.name+".go"])
 	if err != nil {

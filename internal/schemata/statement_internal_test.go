@@ -21,6 +21,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ func TestSitesOfStatementMutants(t *testing.T) {
 		fakeMutant{typ: mutator.ReturnBool, pos: moved, edits: []mutator.Edit{edit("a > 2", "true")}},
 		fakeMutant{typ: mutator.ReturnBool, pos: shifted, edits: []mutator.Edit{edit("a > 2", "true")}},
 		fakeMutant{typ: mutator.ReturnBool, pos: first, edits: []mutator.Edit{past}},
-		fakeMutant{typ: mutator.ReturnBool, pos: at("v = 4"), edits: []mutator.Edit{edit("4", "5")}},
+		fakeMutant{typ: mutator.ReturnBool, pos: at("v = 4"), edits: []mutator.Edit{edit("v = 4", "v = 5")}},
 		fakeMutant{typ: mutator.ReturnBool, pos: first, edits: []mutator.Edit{edit("a > 2", "true")}},
 		fakeMutant{typ: mutator.ReturnBool, pos: at("return a > 3"), edits: []mutator.Edit{edit("a > 3", "true")}},
 		fakeMutant{typ: mutator.ReturnBool, pos: first, edits: []mutator.Edit{edit("a > 2", "false")}},
@@ -145,6 +146,52 @@ func TestReturnForm(t *testing.T) {
 			t.Parallel()
 			rw := NewRewriter(nil, []*ast.File{f}, "z", &HelperSet{})
 			got, err := rw(Site{Node: ret, Muts: tc.muts}, func(n ast.Node) string {
+				return src[file.Offset(n.Pos()):file.Offset(n.End())]
+			})
+			if got != tc.want || (tc.refusal != "") != errors.Is(err, ErrUnsupported) || err != nil && !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("got %q, %v; want %q, refusal %q", got, err, tc.want, tc.refusal)
+			}
+		})
+	}
+}
+
+// TestUnwrapForm checks the calls a format string becomes, and the sites
+// refused. The string is outside a statement.
+func TestUnwrapForm(t *testing.T) {
+	t.Parallel()
+	const src = "package p\n\nvar e = f(`%w\n%w`)\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := fset.File(f.Pos())
+	edit := func(off int, text string) []Edit {
+		return []Edit{{Text: text, From: file.Pos(off), To: file.Pos(off + 1)}}
+	}
+	first, last, quote := strings.Index(src, "w"), strings.LastIndex(src, "w"), strings.Index(src, "`")
+	const uw = mutator.UnwrapError
+	lit := smallestStatement(f, edit(first, "v"))
+	for name, tc := range map[string]struct {
+		want, refusal string
+		muts          []Mutant
+	}{
+		"one": {
+			muts: []Mutant{{ID: 2, Type: uw, Edits: edit(first, "v")}},
+			want: "zConst(2, `%w\n%w`, \"%v\\n%w\")",
+		},
+		"two": {
+			muts: []Mutant{{ID: 2, Type: uw, Edits: edit(first, "v")}, {ID: 3, Type: uw, Edits: edit(last, "v")}},
+			want: "zConst(3, zConst(2, `%w\n%w`, \"%v\\n%w\"), \"%w\\n%v\")",
+		},
+		"another mutator":       {muts: []Mutant{{ID: 2, Type: mutator.ReturnBool, Edits: edit(first, "v")}}, refusal: "no form for RETURN_BOOL"},
+		"an edit outside":       {muts: []Mutant{{ID: 2, Type: uw, Edits: edit(0, "v")}}, refusal: "not in the string"},
+		"an edit of its quotes": {muts: []Mutant{{ID: 2, Type: uw, Edits: edit(quote, "v")}}, refusal: "is not a string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rw := NewRewriter(&types.Info{}, []*ast.File{f}, "z", &HelperSet{})
+			got, err := rw(Site{Node: lit, Muts: tc.muts}, func(n ast.Node) string {
 				return src[file.Offset(n.Pos()):file.Offset(n.End())]
 			})
 			if got != tc.want || (tc.refusal != "") != errors.Is(err, ErrUnsupported) || err != nil && !strings.Contains(err.Error(), tc.refusal) {

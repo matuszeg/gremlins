@@ -370,9 +370,9 @@ func (mu *Engine) runOnFile(fileName string) {
 	calls := mu.excludedCalls.callsIn(file)
 
 	skip := map[ast.Node]bool{}
+	statements := StatementMutations(set.File(file.Pos()), file)
 	for _, scope := range declScopes(file) {
 		ids.decl = scope.name
-		statements := StatementMutations(set.File(file.Pos()), scope.node)
 		ast.Inspect(scope.node, func(node ast.Node) bool {
 			if skip[node] {
 				return false
@@ -489,7 +489,7 @@ func (mu *Engine) findStatementMutation(fileName string, src []byte, set *token.
 	tm := newStatementMutant(mu.pkgName(fileName), set, file, sm)
 	tm.SetSource(src)
 	mu.emit(tm, evaluated, reasons, directives, calls, ids, func(status mutator.Status) bool {
-		return !mu.judges(status) || mu.viability.ViableEdits(tm.sourceFile(), sm.Edits)
+		return sm.Compiles || !mu.judges(status) || mu.viability.ViableEdits(tm.sourceFile(), sm.Edits)
 	})
 }
 
@@ -563,7 +563,7 @@ func mayNotCompile(mt mutator.Type, tok token.Token) bool {
 		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
 	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
 		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives,
-		mutator.ReturnBool:
+		mutator.UnwrapError, mutator.ReturnBool:
 		return false
 	}
 

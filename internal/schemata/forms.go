@@ -170,6 +170,8 @@ func (r *rewriter) rewrite(s Site, inner func(ast.Node) string) (string, error) 
 		return r.branch(s, n)
 	case *ast.ReturnStmt:
 		return r.returned(s, n, inner)
+	case *ast.BasicLit:
+		return r.unwrapped(s, n, inner)
 	}
 
 	return "", fmt.Errorf("%w: %T site", ErrUnsupported, s.Node)

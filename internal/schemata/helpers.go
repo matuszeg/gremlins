@@ -134,7 +134,7 @@ func {{.}}Xor[B ~bool](id int, b B) B {
 }
 `),
 	def("Const", true, nil, nil, `
-// {{.}}Const is a constant expression's value, c, or m with its mutant active.
+// {{.}}Const is a constant, c, or m with its mutant active.
 func {{.}}Const[T any](id int, c, m T) T {
 	if {{.}}Active == id {
 		{{.}}Reached()
