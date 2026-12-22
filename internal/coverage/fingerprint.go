@@ -93,7 +93,7 @@ func TreeHash(root string) (string, error) {
 		if !hashed(rel) {
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 && !isRegularFile(filepath.Dir(path), d) {
+		if !isRegularFile(filepath.Dir(path), d) {
 			target, err := os.Readlink(path)
 			_, _ = fmt.Fprintf(h, "%s\x00-> %s\n", rel, filepath.ToSlash(target))
 
