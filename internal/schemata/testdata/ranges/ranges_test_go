@@ -1,0 +1,44 @@
+package ranges
+
+import (
+	"fmt"
+	"testing"
+)
+
+// show prints name and f's result, or the value f panicked with.
+func show(name string, f func() any) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Printf("%s: panic: %v\n", name, r)
+		}
+	}()
+	fmt.Printf("%s: %v\n", name, f())
+}
+
+func TestPrint(t *testing.T) {
+	lists := [][]int{nil, {1}, {1, 2, 3}, {-1, 2, 0, 3}, {0, -1, 7, 3, 7, 4}}
+	for _, xs := range lists {
+		show("Sum", func() any { return Sum(xs) })
+		show("Skips", func() any { return Skips(xs) })
+		show("EndsInContinue", func() any { return EndsInContinue(xs) })
+		show("InSwitch", func() any { return InSwitch(xs) })
+		show("InSelect", func() any {
+			c := make(chan int, 2)
+			c <- 50
+			c <- 60
+			return []int{InSelect(xs, c), len(c)}
+		})
+		show("OnlyOuter", func() any { return OnlyOuter(xs) })
+		show("Two", func() any { return Two(xs, []int{1, 2, 3}) })
+		show("Literal", func() any { return Literal(xs) })
+		show("Shared", func() any { return Shared(xs) })
+		show("Leaves", func() any { return Leaves(xs) })
+	}
+	show("Nested", func() any { return Nested(lists) })
+	show("NestedSkips", func() any { return Nested([][]int{{1, 0, 2}, {-1}, {3}}) })
+	show("Map", func() any { return Map(map[string]int{"a": 1, "b": 2}) })
+	show("Integers", func() any { return Integers(4) })
+	show("String", func() any { return []int{String("abcab"), String("ca")} })
+	show("Iterator", func() any { return [][]int{Iterator(0), Iterator(1)} })
+	show("Channel", func() any { return []int{Channel(1), Channel(2)} })
+}

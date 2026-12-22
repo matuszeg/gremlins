@@ -89,7 +89,7 @@ make clean
 **Mutator (`internal/mutator/`)**
 
 - Defines mutation types and their interface
-- Types: `ArithmeticBase`, `ConditionalsBoundary`,
+- Types: `ArithmeticBase`, `BreakRange`, `ConditionalsBoundary`,
   `ConditionalsNegation`, `IncrementDecrement`, `InvertAssignments`,
   `InvertBitwise`, `InvertBitwiseAssignments`, `InvertLogical`,
   `InvertLoopControl`, `InvertNegatives`, `RemoveSelfAssignments`,

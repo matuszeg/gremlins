@@ -1,0 +1,226 @@
+// Package ranges is the fixture for a range loop that stops after its first
+// element: one function per way its body can end or go on.
+package ranges
+
+import "iter"
+
+func Sum(xs []int) int {
+	s := 0
+	for _, x := range xs {
+		s += x
+	}
+	return s
+}
+
+func Skips(xs []int) int {
+	s := 0
+	for _, x := range xs {
+		if x < 0 {
+			continue
+		}
+		s += x
+	}
+	return s
+}
+
+func EndsInContinue(xs []int) int {
+	s := 0
+	for _, x := range xs {
+		if x > 2 {
+			s++
+		}
+		s += x
+		continue
+	}
+	return s
+}
+
+func InSwitch(xs []int) int {
+	s := 0
+	for _, x := range xs {
+		if x == 7 {
+			continue
+		}
+		switch {
+		case x < 0:
+			s--
+			continue
+		case x == 3:
+			break
+		default:
+			s += 10
+		}
+		s += x
+	}
+	return s
+}
+
+func InSelect(xs []int, c chan int) int {
+	s := 0
+	for _, x := range xs {
+		select {
+		case v := <-c:
+			s += v
+			continue
+		default:
+		}
+		s += x
+	}
+	return s
+}
+
+func Nested(xss [][]int) int {
+	s := 0
+outer:
+	for i, xs := range xss {
+		for _, x := range xs {
+			if x < 0 {
+				continue outer
+			}
+			if x == 0 {
+				continue
+			}
+			s += x
+		}
+		switch {
+		case s > 9:
+			continue
+		}
+		s += 100 * i
+	}
+	return s
+}
+
+// OnlyOuter's inner loop has no mutant, and the outer one's is only its
+// continue.
+func OnlyOuter(xs []int) int {
+	n := 0
+outer:
+	for i := range xs {
+		n++
+		for range xs {
+			if n > 9 {
+				return n
+			}
+			continue outer
+		}
+		return n + i
+	}
+	return n * 10
+}
+
+func Two(xs, ys []int) int {
+	s := 0
+	for _, x := range xs {
+		switch x {
+		case 1:
+			continue
+		}
+		s += x
+	}
+	for _, y := range ys {
+		switch y {
+		case 1:
+			continue
+		}
+		s += y * 10
+	}
+	return s
+}
+
+func Literal(xs []int) int {
+	s := 0
+	for _, x := range xs {
+		func() {
+			for i := range 3 {
+				if i == x {
+					continue
+				}
+				s++
+			}
+		}()
+	}
+	return s
+}
+
+func Map(m map[string]int) int {
+	n := 0
+	for range m {
+		n++
+	}
+	return n
+}
+
+func Integers(n int) int {
+	s := 0
+	for i := range n % 10 {
+		s += i
+	}
+	return s
+}
+
+func String(s string) int {
+	n := 0
+	for _, r := range s { if r > 'b' { continue }; n++ }
+	return n
+}
+
+func count(n int, trace *[]int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for i := range n {
+			*trace = append(*trace, i)
+			if !yield(i) {
+				*trace = append(*trace, -1)
+				return
+			}
+		}
+	}
+}
+
+// Iterator records what a second element would cost.
+func Iterator(a int) []int {
+	var trace []int
+	for i := range count(3, &trace) {
+		if i == a {
+			continue
+		}
+		trace = append(trace, i*10)
+	}
+	return trace
+}
+
+// Channel returns what the loop left in the channel.
+func Channel(a int) int {
+	c := make(chan int, 3)
+	c <- a
+	c <- 2
+	c <- 3
+	close(c)
+	for v := range c {
+		if v == 2 {
+			continue
+		}
+	}
+	return len(c)
+}
+
+func Shared(xs []int) []int {
+	var fs []func() int
+	for _, x := range xs {
+		fs = append(fs, func() int { x++; return x })
+	}
+	var out []int
+	for _, f := range fs {
+		out = append(out, f(), f())
+	}
+	return out
+}
+
+func Leaves(xs []int) int {
+	for _, x := range xs {
+		return x
+	}
+	for range xs {
+	}
+	return 0
+}

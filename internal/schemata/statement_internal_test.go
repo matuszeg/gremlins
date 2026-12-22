@@ -32,7 +32,7 @@ import (
 )
 
 // TestSitesOfStatementMutants places mutants made of edits at the smallest statement
-// that holds the edits, one site per statement, and nets the ones the loaded
+// that holds each edit, one site per statement, and nets the ones the loaded
 // source does not hold where the engine found them.
 func TestSitesOfStatementMutants(t *testing.T) {
 	t.Parallel()
@@ -84,7 +84,7 @@ func TestSitesOfStatementMutants(t *testing.T) {
 		text string
 		ids  []int
 	}
-	want := []placed{{"return a > 2", []int{5, 7}}, {"return a > 3", []int{6}}, {"if a > 1 { return a > 2 }", []int{8}}}
+	want := []placed{{"return a > 2", []int{5, 7, 8}}, {"return a > 3", []int{6}}, {"if a > 1 { return a > 2 }", []int{8}}}
 	if len(sites) != len(want) {
 		t.Fatalf("%d sites, want %d", len(sites), len(want))
 	}
@@ -96,8 +96,8 @@ func TestSitesOfStatementMutants(t *testing.T) {
 			t.Fatalf("site %d has %d mutants, want %d", i, len(s.Muts), len(want[i].ids))
 		}
 		for j, m := range s.Muts {
-			if m.ID != want[i].ids[j] || m.Type != mutator.ReturnBool || len(m.Edits) == 0 {
-				t.Errorf("site %d: mutant %+v, want ID %d with its edits", i, m, want[i].ids[j])
+			if m.ID != want[i].ids[j] || m.Type != mutator.ReturnBool || len(m.Edits) != 1 {
+				t.Errorf("site %d: mutant %+v, want ID %d with one edit", i, m, want[i].ids[j])
 			}
 		}
 	}
@@ -145,6 +145,81 @@ func TestReturnForm(t *testing.T) {
 			t.Parallel()
 			rw := NewRewriter(nil, []*ast.File{f}, "z", &HelperSet{})
 			got, err := rw(Site{Node: ret, Muts: tc.muts}, func(n ast.Node) string {
+				return src[file.Offset(n.Pos()):file.Offset(n.End())]
+			})
+			if got != tc.want || (tc.refusal != "") != errors.Is(err, ErrUnsupported) || err != nil && !strings.Contains(err.Error(), tc.refusal) {
+				t.Errorf("got %q, %v; want %q, refusal %q", got, err, tc.want, tc.refusal)
+			}
+		})
+	}
+}
+
+// TestBreakForms places a mutant that edits a range loop in several places and
+// checks the text of each site, and the sites refused.
+func TestBreakForms(t *testing.T) {
+	t.Parallel()
+	const src = "package p\n\nfunc F(s []int) { for range s { if s == nil { continue }; f(s); g(s) } }\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "p.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := fset.File(f.Pos())
+	edit := func(old, text string) Edit {
+		from := file.Pos(strings.Index(src, old))
+
+		return Edit{Text: text, From: from, To: from + token.Pos(len(old))}
+	}
+	label, cont := edit("for", "l: for"), edit("continue", "break l")
+	end := edit("} }\n", ";break;}")
+	end.To = end.From + 1
+	const br, inv = mutator.BreakRange, mutator.InvertLoopControl
+
+	sites := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{label, cont, end}})
+	if len(sites) != 3 {
+		t.Fatalf("%d sites, want one for each edit", len(sites))
+	}
+	loop, branch, body := sites[0], sites[1], sites[2]
+	if two := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{edit("f(s", "h(t"), edit("g(s", "h(t")}}); len(two) != 2 {
+		t.Errorf("edits of two statements placed at %v", two)
+	}
+	arg := edit("f(s", "")
+	arg.From = arg.To - 1
+	if row := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{edit("f(", "h("), arg, edit("g(s", "h(t")}}); len(row) != 2 || len(row[0].Muts[0].Edits) != 2 {
+		t.Errorf("two edits of one statement, and one of the next, placed at %v", row)
+	}
+	if none := editSites(f, Mutant{ID: 5, Type: br, Edits: []Edit{cont, edit("package", "")}}); none != nil {
+		t.Errorf("an edit outside a statement placed at %v", none)
+	}
+
+	with := func(s Site, muts ...Mutant) Site {
+		return Site{Node: s.Node, Tok: s.Tok, Muts: muts}
+	}
+	for name, tc := range map[string]struct {
+		want, refusal string
+		site          Site
+	}{
+		"the label, for every mutant": {site: loop, want: "l: for range s { if s == nil { continue }; f(s); g(s) }"},
+		"the end of the body": {
+			site: body, want: "{ if s == nil { continue }; f(s); g(s) ; if zActive == 5 { zReached(); break };  }",
+		},
+		"a continue": {site: branch, want: "if zActive == 5 { zReached(); break l }; continue"},
+		"a continue with another mutant": {
+			site: with(branch, Mutant{ID: 4, Type: inv}, branch.Muts[0]),
+			want: "if zActive == 5 { zReached(); break l }; if zXor(4, false) { break } else { continue }",
+		},
+		"a continue with a mutant of no form": {
+			site: with(branch, branch.Muts[0], Mutant{ID: 4, Type: mutator.ReturnBool}), refusal: "no form for RETURN_BOOL",
+		},
+		"a loop with another mutant": {site: with(loop, Mutant{ID: 4, Type: mutator.ReturnBool}), refusal: "no form for RETURN_BOOL"},
+		"no ID":                      {site: with(branch, Mutant{Type: br, Edits: []Edit{cont}}), refusal: "IDs start at 1"},
+		"two edits":                  {site: with(body, Mutant{ID: 5, Type: br, Edits: []Edit{cont, end}}), refusal: "does not have one edit"},
+		"an edit of another node":    {site: with(branch, Mutant{ID: 5, Type: br, Edits: []Edit{end}}), refusal: "does not have one edit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rw := NewRewriter(nil, []*ast.File{f}, "z", &HelperSet{})
+			got, err := rw(tc.site, func(n ast.Node) string {
 				return src[file.Offset(n.Pos()):file.Offset(n.End())]
 			})
 			if got != tc.want || (tc.refusal != "") != errors.Is(err, ErrUnsupported) || err != nil && !strings.Contains(err.Error(), tc.refusal) {

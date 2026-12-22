@@ -143,6 +143,17 @@ var fixtures = []fixture{
 		prints:   []string{"Mask: [7 18446744073709551615]", "Third: [1 0]", "Neg: -32", "Typed: 13", "Len: 5"},
 	},
 	{
+		name:     "ranges",
+		mutators: []mutator.Type{mutator.BreakRange, mutator.InvertLoopControl},
+		mutants: map[string]int{
+			"Skips BREAK_RANGE": 1, "InSwitch BREAK_RANGE": 1, "InSelect BREAK_RANGE": 1, "Nested BREAK_RANGE": 2,
+			"OnlyOuter BREAK_RANGE": 1, "Two BREAK_RANGE": 2, "Literal BREAK_RANGE": 2, "Iterator BREAK_RANGE": 1,
+			"Leaves BREAK_RANGE": 0,
+		},
+		// The second element is received, or made by the iterator.
+		prints: []string{"Iterator: [[0 1 10 2 20] [0 0 1 2 20]]", "Channel: [0 0]", "Nested: 107"},
+	},
+	{
 		// ARITHMETIC_BASE and the others are for the sites nested in a return.
 		name: "returns",
 		mutators: []mutator.Type{

@@ -147,14 +147,13 @@ func checkMutant(t *testing.T, src []byte, original string, m *TokenMutator) {
 	sameProgram(t, m.swappedSource(src), tested)
 }
 
-// checkStatementMutant fails t unless m's edits are in order inside the
-// statement m names, and src with them made is a program and is the source
+// checkStatementMutant fails t unless m's edits are in order in src, and src with them made is a program and is the source
 // shown for m.
 func checkStatementMutant(t *testing.T, src []byte, m *TokenMutator) {
 	t.Helper()
-	at := m.Position().Offset
+	at := 0
 	for _, e := range m.Edits() {
-		if e.From < at || e.To < e.From || e.To > m.EndPosition().Offset {
+		if e.From < at || e.To < e.From || e.To > len(src) {
 			t.Fatalf("%s mutant at %s: edit %+v is out of order or place", m.Type(), m.Position(), e)
 		}
 		at = e.To

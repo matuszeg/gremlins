@@ -238,6 +238,8 @@ func reportMutatorType(m mutator.Mutator, rep *reportStatus) {
 		rep.mutatorStatistics.ArithmeticBase++
 	case mutator.ConditionalsNegation:
 		rep.mutatorStatistics.ConditionalsNegation++
+	case mutator.BreakRange:
+		rep.mutatorStatistics.BreakRange++
 	case mutator.ConditionalsBoundary:
 		rep.mutatorStatistics.ConditionalsBoundary++
 	case mutator.IncrementDecrement:

@@ -374,20 +374,24 @@ func (p *preparer) sites(lp *packages.Package, idx []int) []Site {
 	}
 
 	var sites []Site
-	at := map[tokenKey]int{}
-	statements := map[ast.Node]int{}
+	at := map[ast.Node]int{}
+	place := func(site Site) {
+		if s, ok := at[site.Node]; ok {
+			sites[s].Muts = append(sites[s].Muts, site.Muts...)
+
+			return
+		}
+		at[site.Node] = len(sites)
+		sites = append(sites, site)
+	}
 	for _, i := range idx {
 		if edits := p.muts[i].Edits(); edits != nil {
-			st, mu := p.statement(lp, i, edits)
-			s, ok := statements[st]
-			switch {
-			case st == nil:
+			placed := p.statementSites(lp, i, edits)
+			if len(placed) == 0 {
 				p.net(i, fmt.Sprintf("schemata: no statement at %s in the loaded source holds the mutant", p.muts[i].Position()))
-			case ok:
-				sites[s].Muts = append(sites[s].Muts, mu)
-			default:
-				statements[st] = len(sites)
-				sites = append(sites, Site{Node: st, Muts: []Mutant{mu}})
+			}
+			for _, s := range placed {
+				place(s)
 			}
 
 			continue
@@ -405,14 +409,7 @@ func (p *preparer) sites(lp *packages.Package, idx []int) []Site {
 
 			continue
 		}
-		mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
-		if s, ok := at[k]; ok {
-			sites[s].Muts = append(sites[s].Muts, mu)
-
-			continue
-		}
-		at[k] = len(sites)
-		sites = append(sites, Site{Node: o.node, Tok: o.tok, Muts: []Mutant{mu}})
+		place(Site{Node: o.node, Tok: o.tok, Muts: []Mutant{{ID: i + 1, Type: p.muts[i].Type()}}})
 	}
 
 	return sites

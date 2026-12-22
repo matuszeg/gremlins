@@ -90,13 +90,26 @@ func discover(file *token.File, f *ast.File) []schemata.Site {
 	})
 	slices.SortFunc(all, func(a, b found) int { return int(a.pos) - int(b.pos) })
 	var sites []schemata.Site
+	at := map[ast.Node]int{}
 	next := 1
 	for _, s := range all {
-		for i := range s.muts {
-			s.muts[i].ID = next
+		for _, m := range s.muts {
+			m.ID = next
 			next++
+			placed := []schemata.Site{{Node: s.node, Tok: s.tok, Muts: []schemata.Mutant{m}}}
+			if m.Edits != nil {
+				placed = schemata.EditSites(f, m)
+			}
+			for _, site := range placed {
+				if i, ok := at[site.Node]; ok {
+					sites[i].Muts = append(sites[i].Muts, site.Muts...)
+
+					continue
+				}
+				at[site.Node] = len(sites)
+				sites = append(sites, site)
+			}
 		}
-		sites = append(sites, schemata.Site{Node: s.node, Tok: s.tok, Muts: s.muts})
 	}
 
 	return sites

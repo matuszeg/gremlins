@@ -49,7 +49,8 @@ type Edit struct {
 }
 
 // Site is an AST node with the mutants that apply to it: at an operator, Tok,
-// or at a statement, where Tok is ILLEGAL.
+// or at a statement, where Tok is ILLEGAL unless it is a branch statement. A
+// mutant that edits several statements has a site at each, with that edit.
 type Site struct {
 	Node ast.Node
 	Tok  token.Token
