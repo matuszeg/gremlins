@@ -83,6 +83,8 @@ func TestMutantIDFormat(t *testing.T) {
 		"calc/calc.go:Acc.Add:RETURN_BOOL#2",
 		"calc/calc.go:Max:CONDITIONALS_BOUNDARY#1",
 		"calc/calc.go:Max:CONDITIONALS_NEGATION#1",
+		"calc/calc.go:Max:FORCE_CONDITION#1",
+		"calc/calc.go:Max:FORCE_CONDITION#2",
 		"calc/calc.go:limit:ARITHMETIC_BASE#1",
 	}
 	if !slices.Equal(got, want) {

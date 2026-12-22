@@ -138,6 +138,7 @@ const (
 	ArithmeticBase Type = iota
 	ConditionalsBoundary
 	ConditionalsNegation
+	ForceCondition
 	IncrementDecrement
 	InvertAssignments
 	InvertBitwise
@@ -157,6 +158,7 @@ var Types = []Type{
 	InvertAssignments,
 	InvertBitwise,
 	InvertBitwiseAssignments,
+	ForceCondition,
 	IncrementDecrement,
 	InvertLogical,
 	InvertLoopControl,
@@ -171,6 +173,8 @@ func (mt Type) String() string {
 		return "CONDITIONALS_BOUNDARY"
 	case ConditionalsNegation:
 		return "CONDITIONALS_NEGATION"
+	case ForceCondition:
+		return "FORCE_CONDITION"
 	case IncrementDecrement:
 		return "INCREMENT_DECREMENT"
 	case InvertLogical:

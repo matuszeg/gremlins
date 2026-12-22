@@ -97,6 +97,29 @@ func (r *rewriter) returned(s Site, n *ast.ReturnStmt, inner func(ast.Node) stri
 	return b.String(), nil
 }
 
+// forced rewrites cond, the condition of the if or for statement n, as
+// active != F && (active == T || (cond)): each mutant is a constant that decides
+// before cond is evaluated, as the plain mutant's constant does. The
+// comparisons are untyped, so the condition keeps its type.
+func (r *rewriter) forced(s Site, n ast.Stmt, cond ast.Expr, inner func(ast.Node) string) (string, error) {
+	text := "(" + inner(cond) + ")"
+	for _, m := range s.Muts {
+		if _, err := ids(Site{Muts: []Mutant{m}}, mutator.ForceCondition); err != nil {
+			return "", err
+		}
+		if len(m.Edits) != 1 || m.Edits[0].From != cond.Pos() || m.Edits[0].To != cond.End() {
+			return "", fmt.Errorf("%w: the edit of mutant %d is not of the condition", ErrUnsupported, m.ID)
+		}
+		cmp, op := "!=", "&&"
+		if strings.TrimSpace(m.Edits[0].Text) == "true" {
+			cmp, op = "==", "||"
+		}
+		text = fmt.Sprintf("(%sActive %s %d %s %s)", r.prefix, cmp, m.ID, op, text)
+	}
+
+	return inner(srcRange{n.Pos(), cond.Pos()}) + text + inner(srcRange{cond.End(), n.End()}), nil
+}
+
 // edited returns the source of n with edits made.
 func edited(n ast.Node, edits []Edit, inner func(ast.Node) string) string {
 	var b strings.Builder

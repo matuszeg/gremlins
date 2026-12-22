@@ -508,7 +508,7 @@ func mayNotCompile(mt mutator.Type, tok token.Token) bool {
 		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
 	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
 		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives,
-		mutator.ReturnBool:
+		mutator.ForceCondition, mutator.ReturnBool:
 		return false
 	}
 

@@ -20,6 +20,7 @@ can test a type's mutants. A schemata mutant can still fall back to the per-muta
 | [ARITHMETIC BASE](arithmetic_base.md)                       |   YES   |   YES    |    YES     |
 | [CONDITIONALS BOUNDARY](conditionals_boundary.md)           |   YES   |   YES    |    YES     |
 | [CONDITIONALS NEGATION](conditionals_negation.md)           |   YES   |   YES    |    YES     |
+| [FORCE CONDITION](force_condition.md)                       |  FALSE  |   YES    |    YES     |
 | [INCREMENT DECREMENT](increment_decrement.md)               |   YES   |   YES    |    YES     |
 | [INVERT NEGATIVES ](invert_negatives.md)                    |   YES   |   YES    |    YES     |
 | [INVERT LOGICAL ](invert_logical.md)                        |   YES   |   YES    |    YES     |
