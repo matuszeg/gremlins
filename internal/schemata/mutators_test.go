@@ -128,7 +128,13 @@ var fixtures = []fixture{
 			// Its ok would be unused.
 			"Post FORCE_CONDITION": 0,
 		},
-		prints: []string{"Divides by zero: panic: runtime error: integer divide by zero", "f g f Once: [1 0]", "f f Init: [-3 4]"},
+		silent: map[string]int{
+			// Conditions that are never true, forced to false.
+			"Named FORCE_CONDITION": 1, "Constant FORCE_CONDITION": 1,
+			// Neither a > 4 nor a < 0 holds for 1, and adding 0 is the same as not.
+			"Within CONDITIONALS_BOUNDARY": 1, "Sum CONDITIONALS_BOUNDARY": 1,
+		},
+		prints: []string{"f g f Once: [1 0]", "f f Init: [-3 4]"},
 	},
 	{
 		// ARITHMETIC_BASE and the others are for the sites nested in a return.
