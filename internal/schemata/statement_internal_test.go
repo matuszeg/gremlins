@@ -177,15 +177,15 @@ func TestForcedForm(t *testing.T) {
 		"if": {
 			cond: "a > 2",
 			muts: []Mutant{{ID: 3, Type: fc, Edits: edit("a > 2", "true")}, {ID: 4, Type: fc, Edits: edit("a > 2", "false")}},
-			want: "if a := a; (zActive != 4 && (zActive == 3 || (a > 2))) { a = 1 }",
+			want: "if a := a; (zXor(4, true) == true && (zXor(3, false) == true || (a > 2))) { a = 1 }",
 		},
 		"for, a space before the constant": {
 			cond: "a > 3", muts: []Mutant{{ID: 1, Type: fc, Edits: edit("a > 3", " false")}},
-			want: "for ; (zActive != 1 && (a > 3)) ; a-- {}",
+			want: "for ; (zXor(1, true) == true && (a > 3)) ; a-- {}",
 		},
 		"true with a space before it": {
 			cond: "a > 3", muts: []Mutant{{ID: 1, Type: fc, Edits: edit("a > 3", " true")}},
-			want: "for ; (zActive == 1 || (a > 3)) ; a-- {}",
+			want: "for ; (zXor(1, false) == true || (a > 3)) ; a-- {}",
 		},
 		"another mutator": {
 			cond: "a > 2", muts: []Mutant{{ID: 1, Type: mutator.ReturnBool, Edits: edit("a > 2", "true")}},

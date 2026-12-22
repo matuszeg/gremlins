@@ -98,9 +98,9 @@ func (r *rewriter) returned(s Site, n *ast.ReturnStmt, inner func(ast.Node) stri
 }
 
 // forced rewrites cond, the condition of the if or for statement n, as
-// active != F && (active == T || (cond)): each mutant is a constant that decides
-// before cond is evaluated, as the plain mutant's constant does. The
-// comparisons are untyped, so the condition keeps its type.
+// Xor(F, true) == true && (Xor(T, false) == true || (cond)): each mutant is a
+// constant that decides before cond is evaluated, as the plain mutant's constant
+// does. The comparisons are untyped, so the condition keeps its type.
 func (r *rewriter) forced(s Site, n ast.Stmt, cond ast.Expr, inner func(ast.Node) string) (string, error) {
 	text := "(" + inner(cond) + ")"
 	for _, m := range s.Muts {
@@ -110,11 +110,11 @@ func (r *rewriter) forced(s Site, n ast.Stmt, cond ast.Expr, inner func(ast.Node
 		if len(m.Edits) != 1 || m.Edits[0].From != cond.Pos() || m.Edits[0].To != cond.End() {
 			return "", fmt.Errorf("%w: the edit of mutant %d is not of the condition", ErrUnsupported, m.ID)
 		}
-		cmp, op := "!=", "&&"
+		off, op := "true", "&&"
 		if strings.TrimSpace(m.Edits[0].Text) == "true" {
-			cmp, op = "==", "||"
+			off, op = "false", "||"
 		}
-		text = fmt.Sprintf("(%sActive %s %d %s %s)", r.prefix, cmp, m.ID, op, text)
+		text = fmt.Sprintf("(%s == true %s %s)", r.call("Xor", []int{m.ID}, off), op, text)
 	}
 
 	return inner(srcRange{n.Pos(), cond.Pos()}) + text + inner(srcRange{cond.End(), n.End()}), nil
