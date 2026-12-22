@@ -40,7 +40,7 @@ func (p *preparer) statementSites(lp *packages.Package, i int, edits []mutator.E
 		}
 		// A line directive moves the position the engine gives, not the offset.
 		if at := tf.PositionFor(tf.Pos(pos.Offset), false); at.Line != pos.Line || at.Column != pos.Column {
-			continue
+			return nil
 		}
 		mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
 		// Pos puts an offset past the end of a file that got shorter at its end,
