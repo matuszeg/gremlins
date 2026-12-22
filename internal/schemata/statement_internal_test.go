@@ -178,11 +178,11 @@ func TestUnwrapForm(t *testing.T) {
 	}{
 		"one": {
 			muts: []Mutant{{ID: 2, Type: uw, Edits: edit(first, "v")}},
-			want: "zPick(2, \"%v\\n%w\", `%w\n%w`)",
+			want: "zConst(2, `%w\n%w`, \"%v\\n%w\")",
 		},
 		"two": {
 			muts: []Mutant{{ID: 2, Type: uw, Edits: edit(first, "v")}, {ID: 3, Type: uw, Edits: edit(last, "v")}},
-			want: "zPick(3, \"%w\\n%v\", zPick(2, \"%v\\n%w\", `%w\n%w`))",
+			want: "zConst(3, zConst(2, `%w\n%w`, \"%v\\n%w\"), \"%w\\n%v\")",
 		},
 		"another mutator":       {muts: []Mutant{{ID: 2, Type: mutator.ReturnBool, Edits: edit(first, "v")}}, refusal: "no form for RETURN_BOOL"},
 		"an edit outside":       {muts: []Mutant{{ID: 2, Type: uw, Edits: edit(0, "v")}}, refusal: "not in the string"},

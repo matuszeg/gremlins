@@ -117,7 +117,7 @@ func (r *rewriter) unwrapped(s Site, n *ast.BasicLit, inner func(ast.Node) strin
 		if err != nil {
 			return "", fmt.Errorf("%w: mutant %d is not a string", ErrUnsupported, m.ID)
 		}
-		text = r.call("Pick", id, strconv.Quote(format), text)
+		text = r.call("Const", id, text, strconv.Quote(format))
 	}
 
 	return text, nil

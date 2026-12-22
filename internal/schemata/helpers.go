@@ -133,14 +133,14 @@ func {{.}}Xor[B ~bool](id int, b B) B {
 	return b
 }
 `),
-	def("Pick", true, nil, nil, `
-// {{.}}Pick is the mutant's value when it is on, and the original otherwise.
-func {{.}}Pick[T any](id int, mutant, original T) T {
+	def("Const", true, nil, nil, `
+// {{.}}Const is a constant, c, or m with its mutant active.
+func {{.}}Const[T any](id int, c, m T) T {
 	if {{.}}Active == id {
 		{{.}}Reached()
-		return mutant
+		return m
 	}
-	return original
+	return c
 }
 `),
 	ordered("LSS", "<", "<=", ">="),
