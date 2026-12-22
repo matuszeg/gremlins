@@ -75,7 +75,7 @@ func TestSchemaMatchesPlain(t *testing.T) {
 				for i, m := range h.Mutants {
 					t.Run(m.String(), func(t *testing.T) {
 						t.Parallel()
-						want := runFixture(t, m.Plain)
+						want := runFixture(t, h.Plain, "GREMLINS_MUTANT="+strconv.Itoa(m.ID))
 						silent[i] = bytes.Equal(want, original)
 						got, reached := runSchema(t, h.Schema, m.ID)
 						if !bytes.Equal(got, want) {

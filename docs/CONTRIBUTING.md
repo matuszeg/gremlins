@@ -112,6 +112,8 @@ because they take minutes on Windows. For those to work:
   can't, because it changes nothing, goes in the fixture's `silent` list.
 - Functions keep no state between calls, and end under every mutant. A loop that a mutant could run forever needs a second
   condition.
+- No mutant makes a package-level variable or an `init` panic. The plain mutants are packages of one binary, which
+  initialises them all.
 
 ### If the fuzz job fails
 

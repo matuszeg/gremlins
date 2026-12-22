@@ -1,5 +1,6 @@
-// The harness adds this file, with its package clause and the list workerFuncs,
-// to each fixture: it calls the fixture's functions with the values it reads.
+// The harness adds this file, with its package clause, the list workerFuncs and
+// workerCopy, to each fixture: it calls the fixture's functions with the values
+// it reads.
 package fixture
 
 import (
@@ -14,8 +15,12 @@ import (
 )
 
 // A mutant can make a loop append forever, which would take the machine's memory
-// before the run's time is up.
+// before the run's time is up. workerCopy is the mutant whose code this package
+// is, where the code of many is in one binary: only the one that runs looks.
 func init() {
+	if workerCopy != "" && workerCopy != os.Getenv("GREMLINS_MUTANT") {
+		return
+	}
 	go func() {
 		mem := []metrics.Sample{{Name: "/memory/classes/total:bytes"}}
 		for ; ; time.Sleep(5 * time.Millisecond) {
