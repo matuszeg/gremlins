@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"go/ast"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -27,10 +28,10 @@ import (
 	"github.com/go-gremlins/gremlins/internal/mutator"
 )
 
-// statement returns the smallest statement of lp that holds edits, those of the
-// mutant i, and the Mutant to place there. It returns nil if the loaded source
+// statement returns the smallest statement or literal of lp that holds edits,
+// those of the mutant i, and the Mutant to place there. It returns nil if the loaded source
 // does not have the mutant where the engine found it.
-func (p *preparer) statement(lp *packages.Package, i int, edits []mutator.Edit) (ast.Stmt, Mutant) {
+func (p *preparer) statement(lp *packages.Package, i int, edits []mutator.Edit) (ast.Node, Mutant) {
 	mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
 	pos := p.muts[i].Position()
 	for _, f := range lp.Syntax {
@@ -54,16 +55,18 @@ func (p *preparer) statement(lp *packages.Package, i int, edits []mutator.Edit) 
 	return nil, mu
 }
 
-// smallestStatement returns the smallest statement in root that holds every one
-// of edits, which are in source order, or nil.
-func smallestStatement(root ast.Node, edits []Edit) ast.Stmt {
-	var smallest ast.Stmt
+// smallestStatement returns the smallest statement or literal in root that
+// holds every one of edits, which are in source order, or nil. An edit in a
+// string is made there, as the string can stand outside a statement.
+func smallestStatement(root ast.Node, edits []Edit) ast.Node {
+	var smallest ast.Node
 	ast.Inspect(root, func(n ast.Node) bool {
 		if n == nil || !holds(n, edits) {
 			return false
 		}
-		if st, ok := n.(ast.Stmt); ok {
-			smallest = st
+		switch n.(type) {
+		case ast.Stmt, *ast.BasicLit:
+			smallest = n
 		}
 
 		return true
@@ -95,6 +98,29 @@ func (r *rewriter) returned(s Site, n *ast.ReturnStmt, inner func(ast.Node) stri
 	b.WriteString(" }; " + inner(n))
 
 	return b.String(), nil
+}
+
+// unwrapped rewrites the format string n of an Errorf as a helper call for each
+// mutant, around the original. The mutants' strings are quoted anew: a raw
+// string may span lines, and a rewrite must not add any.
+func (r *rewriter) unwrapped(s Site, n *ast.BasicLit, inner func(ast.Node) string) (string, error) {
+	text := inner(n)
+	for _, m := range s.Muts {
+		id, err := ids(Site{Muts: []Mutant{m}}, mutator.UnwrapError)
+		if err != nil {
+			return "", err
+		}
+		if !holds(n, m.Edits) {
+			return "", fmt.Errorf("%w: the edits of mutant %d are not in the string", ErrUnsupported, m.ID)
+		}
+		format, err := strconv.Unquote(edited(n, m.Edits, inner))
+		if err != nil {
+			return "", fmt.Errorf("%w: mutant %d is not a string", ErrUnsupported, m.ID)
+		}
+		text = r.call("Pick", id, strconv.Quote(format), text)
+	}
+
+	return text, nil
 }
 
 // edited returns the source of n with edits made.

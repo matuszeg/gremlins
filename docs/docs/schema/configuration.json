@@ -577,6 +577,21 @@
           },
           "additionalProperties": false
         },
+        "unwrap-error": {
+          "title": "The unwrap-error Schema",
+          "type": "object",
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
         "invert-logical": {
           "title": "The invert-logical Schema",
           "type": "object",

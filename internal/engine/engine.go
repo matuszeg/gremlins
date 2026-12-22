@@ -328,9 +328,9 @@ func (mu *Engine) runOnFile(fileName string) {
 	ids := newMutantIDs(idPath)
 
 	skip := map[ast.Node]bool{}
+	statements := StatementMutations(set.File(file.Pos()), file)
 	for _, scope := range declScopes(file) {
 		ids.decl = scope.name
-		statements := StatementMutations(set.File(file.Pos()), scope.node)
 		ast.Inspect(scope.node, func(node ast.Node) bool {
 			if skip[node] {
 				return false
@@ -445,7 +445,7 @@ func (mu *Engine) findStatementMutation(fileName string, set *token.FileSet, fil
 	}
 	tm := newStatementMutant(mu.pkgName(fileName), set, file, sm)
 	mu.emit(tm, evaluated, reasons, directives, ids, func(status mutator.Status) bool {
-		return !mu.judges(status) || mu.viability.ViableEdits(tm.Position().Filename, sm.Edits)
+		return sm.Compiles || !mu.judges(status) || mu.viability.ViableEdits(tm.Position().Filename, sm.Edits)
 	})
 }
 
@@ -508,7 +508,7 @@ func mayNotCompile(mt mutator.Type, tok token.Token) bool {
 		return tok == token.SHL_ASSIGN || tok == token.SHR_ASSIGN
 	case mutator.ConditionalsBoundary, mutator.ConditionalsNegation, mutator.IncrementDecrement,
 		mutator.InvertBitwiseAssignments, mutator.InvertLogical, mutator.InvertNegatives,
-		mutator.ReturnBool:
+		mutator.UnwrapError, mutator.ReturnBool:
 		return false
 	}
 

@@ -33,18 +33,24 @@ type StatementMutation struct {
 	// Pos and End are the stretch of source the mutant is reported at, from the
 	// statement's first token to its last edit.
 	Pos, End token.Pos
+	// Compiles says that the edits can't stop the code compiling, so the type
+	// check is skipped.
+	Compiles bool
 }
 
-// StatementMutations returns the mutations of the statements in root, a node of
-// file, by statement.
-func StatementMutations(file *token.File, root ast.Node) map[ast.Node][]StatementMutation {
+// StatementMutations returns the mutations of the statements and calls in
+// syntax, parsed from file, by node.
+func StatementMutations(file *token.File, syntax *ast.File) map[ast.Node][]StatementMutation {
 	mutations := map[ast.Node][]StatementMutation{}
-	ast.Inspect(root, func(node ast.Node) bool {
+	name := fmtName(syntax)
+	ast.Inspect(syntax, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.FuncDecl:
 			boolReturns(mutations, file, n.Type, n.Body)
 		case *ast.FuncLit:
 			boolReturns(mutations, file, n.Type, n.Body)
+		case *ast.CallExpr:
+			unwrappedErrors(mutations, file, n, name)
 		}
 
 		return true

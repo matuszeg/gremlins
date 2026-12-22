@@ -78,6 +78,10 @@ func TestMutantDefaultStatus(t *testing.T) {
 			mutantType: mutator.ReturnBool,
 			expected:   false,
 		},
+		{
+			mutantType: mutator.UnwrapError,
+			expected:   false,
+		},
 	}
 
 	for _, tc := range testCases {

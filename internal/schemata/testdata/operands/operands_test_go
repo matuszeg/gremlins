@@ -71,4 +71,5 @@ func TestPrint(t *testing.T) {
 	show("LoopSkip", func() any { return Loop(no, yes, []int{5, 0, 7}) })
 	show("LoopLabel", func() any { return LoopLabel(yes, no) })
 	show("LoopLabelBreak", func() any { return LoopLabel(no, yes) })
+	show("Wrap", func() any { return Wrap(i, v) })
 }

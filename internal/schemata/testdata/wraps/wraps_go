@@ -1,0 +1,59 @@
+// Package wraps is the fixture for an error wrapped with %v: one function per
+// place and shape of a format, each saying what is left of the chain.
+package wraps
+
+import (
+	"errors"
+	f "fmt"
+)
+
+var (
+	errA = errors.New("a")
+	errB = errors.New("b")
+)
+
+var errGlobal = f.Errorf("global: %w", errA)
+
+func chain(err error) string {
+	return f.Sprint(err, " ", errors.Is(err, errA), " ", errors.Is(err, errB))
+}
+
+func One(name string) string { return chain(f.Errorf("load %q: %w", name, errA)) }
+
+func Two(n int) string { return chain(f.Errorf("%w (%d): %w", errA, n, errB)) }
+
+func Indexed(n int) string { return chain(f.Errorf("100%% %[2]w after %[1]d", n, errB)) }
+
+func Raw(name string) string {
+	return chain(f.Errorf(`"%s":
+	%w \n
+	%w`, name, errA, errB))
+}
+
+func Escapes(name string) string { return chain(f.Errorf("\t\"%s\"\x00\u00e9: %w", name, errA)) }
+
+func Global() string { return chain(errGlobal) }
+
+func In(n int) string {
+	if err := f.Errorf("%w", errA); n > 0 && errors.Is(err, errA) {
+		return chain(err)
+	}
+	switch err := f.Errorf("%w", errB); {
+	case errors.Is(err, errB):
+		return "b"
+	}
+	return "none"
+}
+
+func Order(a, b func() int) string {
+	err := errA
+	set := func(e error) int { err = e; return 1 }
+	return chain(f.Errorf("%d %w %d %d", a()*2, err, set(errB), b()))
+}
+
+func Panics(s []int, i int) string { return chain(f.Errorf("%d: %w", s[i], errA)) }
+
+func Nested(n int) string {
+	return chain(f.Errorf("outer %w", f.Errorf("inner %d %w", n-1, errB)))
+}
+

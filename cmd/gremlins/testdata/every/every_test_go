@@ -1,6 +1,9 @@
 package every
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestOps(t *testing.T) {
 	if s, b := Ops(1, 2, true, true, []int{1, 0, 1}); s != 1 || !b {
@@ -26,5 +29,14 @@ func TestSum(t *testing.T) {
 func TestEven(t *testing.T) {
 	if !Even(4) {
 		t.Fatal("4 is even")
+	}
+}
+
+func TestHalf(t *testing.T) {
+	if n, err := Half(4); n != 2 || err != nil {
+		t.Fatalf("got %d, %v", n, err)
+	}
+	if _, err := Half(3); !errors.Is(err, ErrOdd) {
+		t.Fatalf("got %v", err)
 	}
 }
