@@ -22,6 +22,7 @@ import (
 
 var mutationEnabled = map[mutator.Type]bool{
 	mutator.ArithmeticBase:           true,
+	mutator.BreakRange:               false,
 	mutator.ConditionalsBoundary:     true,
 	mutator.ConditionalsNegation:     true,
 	mutator.IncrementDecrement:       true,

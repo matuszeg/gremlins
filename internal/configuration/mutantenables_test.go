@@ -35,6 +35,10 @@ func TestMutantDefaultStatus(t *testing.T) {
 			expected:   true,
 		},
 		{
+			mutantType: mutator.BreakRange,
+			expected:   false,
+		},
+		{
 			mutantType: mutator.ConditionalsBoundary,
 			expected:   true,
 		},

@@ -92,6 +92,8 @@ unleash:
 mutants:
   arithmetic-base:
     enabled: true
+  break-range:
+    enabled: false
   conditionals-boundary:
     enabled: true
   conditionals-negation:

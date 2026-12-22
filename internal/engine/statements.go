@@ -30,8 +30,9 @@ type StatementMutation struct {
 	// them.
 	Edits []mutator.Edit
 	Type  mutator.Type
-	// Pos and End are the stretch of source the mutant is reported at, from the
-	// statement's first token to its last edit.
+	// Pos and End are the stretch of source the mutant is reported at, and Pos is
+	// where coverage is looked up: from the statement's first token to its last
+	// edit, or the first statement of the body for a mutant of a loop's body.
 	Pos, End token.Pos
 }
 
@@ -39,12 +40,15 @@ type StatementMutation struct {
 // file, by statement.
 func StatementMutations(file *token.File, root ast.Node) map[ast.Node][]StatementMutation {
 	mutations := map[ast.Node][]StatementMutation{}
+	labels := newRangeLabels(root)
 	ast.Inspect(root, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.FuncDecl:
 			boolReturns(mutations, file, n.Type, n.Body)
 		case *ast.FuncLit:
 			boolReturns(mutations, file, n.Type, n.Body)
+		case *ast.RangeStmt:
+			breakAfterFirst(mutations, file, n, labels)
 		}
 
 		return true

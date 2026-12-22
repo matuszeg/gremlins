@@ -36,6 +36,9 @@ type RewriterFactory = rewriterFactory
 // RewritePackageWith exposes rewritePackage with an injected rewriter.
 var RewritePackageWith = rewritePackage
 
+// EditSites exposes editSites.
+var EditSites = editSites
+
 // BinaryNames exposes binaryNames.
 var BinaryNames = binaryNames
 

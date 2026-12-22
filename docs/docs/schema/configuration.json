@@ -395,6 +395,21 @@
           },
           "additionalProperties": false
         },
+        "break-range": {
+          "title": "The break-range Schema",
+          "type": "object",
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "title": "The enabled Schema",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
         "conditionals-boundary": {
           "title": "The conditionals-boundary Schema",
           "type": "object",

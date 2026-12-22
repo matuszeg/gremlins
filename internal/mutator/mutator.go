@@ -136,6 +136,7 @@ type Type int
 // The currently supported Type in Gremlins.
 const (
 	ArithmeticBase Type = iota
+	BreakRange
 	ConditionalsBoundary
 	ConditionalsNegation
 	IncrementDecrement
@@ -152,6 +153,7 @@ const (
 // Types allows to iterate over Type.
 var Types = []Type{
 	ArithmeticBase,
+	BreakRange,
 	ConditionalsBoundary,
 	ConditionalsNegation,
 	InvertAssignments,
@@ -167,6 +169,8 @@ var Types = []Type{
 
 func (mt Type) String() string {
 	switch mt {
+	case BreakRange:
+		return "BREAK_RANGE"
 	case ConditionalsBoundary:
 		return "CONDITIONALS_BOUNDARY"
 	case ConditionalsNegation:

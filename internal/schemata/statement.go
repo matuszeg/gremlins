@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"go/ast"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -27,11 +28,10 @@ import (
 	"github.com/go-gremlins/gremlins/internal/mutator"
 )
 
-// statement returns the smallest statement of lp that holds edits, those of the
-// mutant i, and the Mutant to place there. It returns nil if the loaded source
-// does not have the mutant where the engine found it.
-func (p *preparer) statement(lp *packages.Package, i int, edits []mutator.Edit) (ast.Stmt, Mutant) {
-	mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
+// statementSites returns the sites of lp that make the mutant i, which edits
+// statements. It returns none if the loaded source does not have the mutant
+// where the engine found it.
+func (p *preparer) statementSites(lp *packages.Package, i int, edits []mutator.Edit) []Site {
 	pos := p.muts[i].Position()
 	for _, f := range lp.Syntax {
 		tf := lp.Fset.File(f.Pos())
@@ -42,16 +42,43 @@ func (p *preparer) statement(lp *packages.Package, i int, edits []mutator.Edit) 
 		if at := tf.PositionFor(tf.Pos(pos.Offset), false); at.Line != pos.Line || at.Column != pos.Column {
 			continue
 		}
+		mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
 		// Pos puts an offset past the end of a file that got shorter at its end,
 		// which no statement holds.
 		for _, e := range edits {
 			mu.Edits = append(mu.Edits, Edit{Text: e.Text, From: tf.Pos(e.From), To: tf.Pos(e.To)})
 		}
 
-		return smallestStatement(f, mu.Edits), mu
+		return editSites(f, mu)
 	}
 
-	return nil, mu
+	return nil
+}
+
+// editSites places mu in root: at the smallest statement that holds each edit,
+// with that edit, and once at a statement that is the smallest for several edits
+// in a row. It returns none if an edit has no statement.
+func editSites(root ast.Node, mu Mutant) []Site {
+	var sites []Site
+	for _, e := range mu.Edits {
+		st := smallestStatement(root, []Edit{e})
+		if st == nil {
+			return nil
+		}
+		if last := len(sites) - 1; last >= 0 && sites[last].Node == st {
+			sites[last].Muts[0].Edits = append(sites[last].Muts[0].Edits, e)
+
+			continue
+		}
+		site := Site{Node: st, Muts: []Mutant{{ID: mu.ID, Type: mu.Type, Edits: []Edit{e}}}}
+		// The operator mutants of a branch statement are at the same site.
+		if br, ok := st.(*ast.BranchStmt); ok {
+			site.Tok = br.Tok
+		}
+		sites = append(sites, site)
+	}
+
+	return sites
 }
 
 // smallestStatement returns the smallest statement in root that holds every one
@@ -95,6 +122,60 @@ func (r *rewriter) returned(s Site, n *ast.ReturnStmt, inner func(ast.Node) stri
 	b.WriteString(" }; " + inner(n))
 
 	return b.String(), nil
+}
+
+// broken rewrites n, a statement at which a mutant that stops a range loop has an
+// edit. At the loop itself that is a label before it, which is there for every
+// mutant; at its body, a break before the closing brace, behind the mutant's ID.
+func (r *rewriter) broken(s Site, n ast.Stmt, inner func(ast.Node) string) (string, error) {
+	id, e, err := breakEdit(s)
+	if err != nil {
+		return "", err
+	}
+	if _, ok := n.(*ast.RangeStmt); ok {
+		return inner(srcRange{n.Pos(), e.From}) + e.Text + inner(srcRange{e.To, n.End()}), nil
+	}
+
+	return inner(srcRange{n.Pos(), e.From}) + "; " + r.when(id, strings.Trim(e.Text, ";}")) + " }" + inner(srcRange{e.To, n.End()}), nil
+}
+
+// brokenOr puts the break of a range loop's mutant before the continue n, which
+// the site's other mutants, if any, rewrite as branch does.
+func (r *rewriter) brokenOr(s Site, n *ast.BranchStmt, inner func(ast.Node) string) (string, error) {
+	i := slices.IndexFunc(s.Muts, func(m Mutant) bool { return m.Type == mutator.BreakRange })
+	if i < 0 {
+		return r.branch(s, n)
+	}
+	id, e, err := breakEdit(Site{Node: n, Tok: s.Tok, Muts: s.Muts[i : i+1]})
+	if err != nil {
+		return "", err
+	}
+	original := inner(n)
+	if rest := slices.Delete(slices.Clone(s.Muts), i, i+1); len(rest) > 0 {
+		if original, err = r.branch(Site{Node: n, Tok: s.Tok, Muts: rest}, n); err != nil {
+			return "", err
+		}
+	}
+
+	return r.when(id, e.Text) + original, nil
+}
+
+// breakEdit returns the ID and the edit of the BREAK_RANGE mutant at s.
+func breakEdit(s Site) (int, Edit, error) {
+	id, err := ids(s, mutator.BreakRange)
+	if err != nil {
+		return 0, Edit{}, err
+	}
+	if edits := s.Muts[0].Edits; len(edits) == 1 && holds(s.Node, edits) {
+		return id[0], edits[0], nil
+	}
+
+	return 0, Edit{}, fmt.Errorf("%w: mutant %d does not have one edit in the statement", ErrUnsupported, id[0])
+}
+
+// when returns a one-line if that does what text says when the mutant id is on.
+func (r *rewriter) when(id int, text string) string {
+	return fmt.Sprintf("if %sActive == %d { %s }; ", r.prefix, id, text)
 }
 
 // edited returns the source of n with edits made.

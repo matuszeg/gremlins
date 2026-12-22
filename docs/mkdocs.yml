@@ -58,6 +58,7 @@ nav:
       - Mutations:
           - usage/mutations/index.md
           - usage/mutations/arithmetic_base.md
+          - usage/mutations/break_range.md
           - usage/mutations/conditionals_boundary.md
           - usage/mutations/conditionals_negation.md
           - usage/mutations/increment_decrement.md

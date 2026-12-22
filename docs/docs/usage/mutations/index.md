@@ -18,6 +18,7 @@ can test a type's mutants. A schemata mutant can still fall back to the per-muta
 | MutationType                                                | Default | Schemata | Per-mutant |
 |-------------------------------------------------------------|:-------:|:--------:|:----------:|
 | [ARITHMETIC BASE](arithmetic_base.md)                       |   YES   |   YES    |    YES     |
+| [BREAK RANGE](break_range.md)                               |  FALSE  |   YES    |    YES     |
 | [CONDITIONALS BOUNDARY](conditionals_boundary.md)           |   YES   |   YES    |    YES     |
 | [CONDITIONALS NEGATION](conditionals_negation.md)           |   YES   |   YES    |    YES     |
 | [INCREMENT DECREMENT](increment_decrement.md)               |   YES   |   YES    |    YES     |

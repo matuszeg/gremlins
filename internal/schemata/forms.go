@@ -163,9 +163,13 @@ func (r *rewriter) rewrite(s Site, inner func(ast.Node) string) (string, error) 
 			return "", err
 		}
 
-		return r.branch(s, n)
+		return r.brokenOr(s, n, inner)
 	case *ast.ReturnStmt:
 		return r.returned(s, n, inner)
+	case *ast.RangeStmt:
+		return r.broken(s, n, inner)
+	case *ast.BlockStmt:
+		return r.broken(s, n, inner)
 	}
 
 	return "", fmt.Errorf("%w: %T site", ErrUnsupported, s.Node)
