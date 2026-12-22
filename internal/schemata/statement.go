@@ -29,8 +29,8 @@ import (
 )
 
 // statement returns the smallest statement or literal of lp that holds edits,
-// those of the mutant i, and the Mutant to place there. It returns nil if the loaded source
-// does not have the mutant where the engine found it.
+// those of the mutant i, and the Mutant to place there. It returns nil if the
+// loaded source does not have the mutant where the engine found it.
 func (p *preparer) statement(lp *packages.Package, i int, edits []mutator.Edit) (ast.Node, Mutant) {
 	mu := Mutant{ID: i + 1, Type: p.muts[i].Type()}
 	pos := p.muts[i].Position()
