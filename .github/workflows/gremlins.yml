@@ -42,8 +42,11 @@ jobs:
           restore-keys: gremlins-testmap-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}-
       # --schemata is passed here and not set in .gremlins.yaml, which would turn
       # it on for both runs of compare-runners.
+      - name: Fail shard 2 on purpose
+        if: matrix.shard == 2
+        run: exit 1
       - name: Run Gremlins
-        run: '"$RUNNER_TEMP/gremlins" unleash --silent --schemata --shard "$SHARD/$SHARDS" --output "$RUNNER_TEMP/shard-$SHARD.json"'
+        run: '"$RUNNER_TEMP/gremlins" unleash --silent --dry-run --shard "$SHARD/$SHARDS" --output "$RUNNER_TEMP/shard-$SHARD.json"'
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
