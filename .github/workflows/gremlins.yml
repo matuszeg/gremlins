@@ -58,7 +58,6 @@ jobs:
           name: shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/shard-${{ matrix.shard }}.json
           if-no-files-found: error
-          overwrite: true
       # Every shard maps all the tests, so one of them saves the map for all. A
       # run that fails may still have built a valid one.
       - name: Save the test map
