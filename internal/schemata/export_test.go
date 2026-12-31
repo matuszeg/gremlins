@@ -45,6 +45,9 @@ type RewriterFactory = rewriterFactory
 // RewritePackageWith exposes rewritePackage with an injected rewriter.
 var RewritePackageWith = rewritePackage
 
+// PredeclaredInHelpers exposes predeclaredInHelpers.
+var PredeclaredInHelpers = predeclaredInHelpers
+
 // DropFailing exposes dropFailing, for a source that is no package on disk.
 var DropFailing = dropFailing
 

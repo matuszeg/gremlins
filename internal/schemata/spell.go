@@ -29,16 +29,38 @@ func (r *rewriter) typeName(t types.Type, pos token.Pos) (string, error) {
 	if !ok {
 		return r.spell(t, pos)
 	}
+
+	return b.Name(), r.predeclared(b.Name(), pos)
+}
+
+// predeclared refuses a site at pos if name does not mean Go's own name there. No
+// name at all leads to an untyped type.
+func (r *rewriter) predeclared(name string, pos token.Pos) error {
 	scope, err := r.scopeAt(pos)
 	if err != nil {
-		return "", err
+		return err
 	}
-	// No name at all leads to an untyped type.
-	if _, obj := scope.LookupParent(b.Name(), pos); obj == nil || obj != types.Universe.Lookup(b.Name()) {
-		return "", fmt.Errorf("%w: %s is shadowed or no type name at the site", ErrUnsupported, b.Name())
+	if _, obj := scope.LookupParent(name, pos); obj == nil || obj != types.Universe.Lookup(name) {
+		return fmt.Errorf("%w: %s is shadowed or not predeclared at the site", ErrUnsupported, name)
 	}
 
-	return b.Name(), nil
+	return nil
+}
+
+// helpersCompile refuses every site of a package that declares a name its helper
+// file needs from Go.
+func (r *rewriter) helpersCompile() error {
+	if len(r.files) == 0 || r.info.Scopes[r.files[0]] == nil {
+		return nil
+	}
+	pkg := r.info.Scopes[r.files[0]].Parent()
+	for _, name := range predeclaredInHelpers {
+		if pkg.Lookup(name) != nil {
+			return fmt.Errorf("%w: the package declares its own %s", ErrUnsupported, name)
+		}
+	}
+
+	return nil
 }
 
 // spell returns the named type t as the source at pos can name it: by a name

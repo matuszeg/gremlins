@@ -55,6 +55,7 @@ func TestPrint(t *testing.T) {
 	show("IncDeref", func() any { return IncDeref() })
 	show("DecParen", func() any { return DecParen() })
 	show("IncMap", func() any { m, n := IncMap(); return []any{m, n} })
+	show("IncAnyMap", func() any { m, n := IncAnyMap(); return []any{m, n} })
 	show("IncNilMap", func() any { IncNilMap(); return nil })
 	show("GInc", func() any { return []any{GInc([]int{1, 2}), GInc([]float64{1, 2.5})} })
 	show("Closures", func() any { return Closures() })

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("package A\ntype bool int\nfunc A(a,b int){_=a==b}")

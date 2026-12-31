@@ -156,6 +156,14 @@ func IncMap() (map[string]int, int) {
 	return m, keyCalls
 }
 
+// IncAnyMap is IncMap for a key that Go converts to the map's key type.
+func IncAnyMap() (map[any]int, int) {
+	keyCalls = 0
+	m := map[any]int{}
+	m[key()]++
+	return m, keyCalls
+}
+
 func IncNilMap() {
 	var m map[string]int
 	m["a"]++

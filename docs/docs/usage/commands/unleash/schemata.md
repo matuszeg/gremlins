@@ -64,6 +64,8 @@ the call does what the operator did:
   `a /= 0` for `a *= 0`: `NOT VIABLE` too;
 - an `op=` mutant that leaves a local variable unused, such as `n = 1` for
   `n += 1` when nothing else reads `n`: `NOT VIABLE` too;
+- a `break` for a `continue` that leaves a function without a return at its end:
+  `NOT VIABLE` too;
 - an operator in a constant shift count, such as the `-` in `x << (n - 1)`
   with `n` a constant, or in a constant converted to a type parameter;
 - an operator in a type constraint, such as the `|` in `~int | ~string`;
@@ -75,6 +77,13 @@ the call does what the operator did:
 - an operator in a statement that makes a call after it, when it reads something
   the call may change or can panic: in `p.x*2 + p.next()` the compiler calls
   `next` before it reads `p.x`, and a helper call would read it first;
+- `++`, `--` or an `op=` on a map entry whose key Go converts to the map's key
+  type, as a string in a `map[any]int`, in the header of an `if`, a `for` or a
+  `switch`, or over several lines;
+- a shift by a constant that a 32-bit `int` can't hold;
+- a `break`, `continue`, `++` or `--` where the code gives `false` or `true` a
+  meaning of its own, and every operator of a package that declares a name the
+  helpers need, such as `int` or `panic`;
 - an operand whose type the helper's constraint can't name.
 
 The mutants at such sites run on the per-mutant runner, one `go test` each, and

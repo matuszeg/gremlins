@@ -118,6 +118,9 @@ func (r *rewriter) rewrite(s Site, inner func(ast.Node) string) (string, error) 
 	if len(s.Muts) == 0 {
 		return "", fmt.Errorf("%w: site has no mutants", ErrUnsupported)
 	}
+	if err := r.helpersCompile(); err != nil {
+		return "", err
+	}
 	if len(s.Members) > 0 {
 		return r.constant(s, inner)
 	}
@@ -355,14 +358,8 @@ func (r *rewriter) shift(e *ast.BinaryExpr, id []int, inner func(ast.Node) strin
 	if l.Type == nil || c.Type == nil {
 		return "", fmt.Errorf("%w: operand without type information", ErrUnsupported)
 	}
-	// An untyped constant count is inferred as its default type: int or
-	// rune, both integers; a float (x << 2.0, legal Go) would not be.
-	if k := basicKind(c.Type); untyped(c.Type) && k != types.UntypedInt && k != types.UntypedRune {
-		return "", fmt.Errorf("%w: shift count of type %v", ErrUnsupported, c.Type)
-	} else if !untyped(c.Type) {
-		if err := satisfies(c.Type, integerConstraint); err != nil {
-			return "", err
-		}
+	if err := shiftCount(c); err != nil {
+		return "", err
 	}
 	name := bitwiseHelpers[e.Op]
 	if l.Value == nil {
@@ -676,7 +673,7 @@ func (r *rewriter) unary(s Site, e *ast.UnaryExpr, inner func(ast.Node) string) 
 }
 
 // incDec rewrites x++ / x-- as a helper call taking &x, or the map and key for a
-// map entry.
+// map entry; or as a one-line switch, as for op=, when no helper takes the key.
 func (r *rewriter) incDec(s Site, st *ast.IncDecStmt, inner func(ast.Node) string) (string, error) {
 	id, err := ids(s, mutator.IncrementDecrement)
 	if err != nil {
@@ -690,16 +687,50 @@ func (r *rewriter) incDec(s Site, st *ast.IncDecStmt, inner func(ast.Node) strin
 	if err := satisfies(t, numberConstraint); err != nil {
 		return "", err
 	}
+	if err := r.predeclared(inc, st.Pos()); err != nil {
+		return "", err
+	}
 	args, onMap, ok := r.target(st.X, inner)
 	if !ok {
 		return "", fmt.Errorf("%w: %s operand neither addressable nor a map entry", ErrUnsupported, st.Tok)
 	}
 	name := "IncDec"
 	if onMap {
+		if err := r.mapKey(st.X); err != nil {
+			x := inner(st.X)
+			if block, blockErr := r.inBlock(st); blockErr != nil || !block || strings.Contains(x, "\n") {
+				return "", err
+			}
+
+			return r.incDecSwitch(st.Tok, id[0], x), nil
+		}
 		name = "IncDecMap"
 	}
 
 	return r.call(name, id, append(args, inc)...), nil
+}
+
+// incDecSwitch is the switch form of incDec, for the operand text x.
+func (r *rewriter) incDecSwitch(tok token.Token, id int, x string) string {
+	other := token.INC
+	if tok == token.INC {
+		other = token.DEC
+	}
+
+	return fmt.Sprintf("switch %[1]sActive { case %[2]d: %[1]sReached(); %[3]s%[4]s; default: %[3]s%[5]s }", r.prefix, id, x, other, tok)
+}
+
+// mapKey refuses the map entry x if its key is not of the map's key type, as a
+// string for a map[any]int: Go converts such a key in an index, but not in a call
+// that infers its type arguments.
+func (r *rewriter) mapKey(x ast.Expr) error {
+	ix, _ := ast.Unparen(x).(*ast.IndexExpr)
+	m, _ := r.info.Types[ix.X].Type.Underlying().(*types.Map)
+	if k := r.info.Types[ix.Index].Type; k == nil || !types.Identical(k, m.Key()) {
+		return fmt.Errorf("%w: key of type %v in a map with keys of type %v", ErrUnsupported, k, m.Key())
+	}
+
+	return nil
 }
 
 // isMap reports whether x has a map type, refusing a type parameter whose core

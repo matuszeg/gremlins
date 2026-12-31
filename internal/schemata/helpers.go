@@ -68,6 +68,14 @@ func def(name string, public bool, needs, imports []string, src string) helperDe
 	}
 }
 
+// predeclaredInHelpers are the predeclared names the helpers use. A package that
+// declares one of them itself changes what its helper file means. The type
+// parameter of Const is an interface{} because some packages declare an any.
+var predeclaredInHelpers = []string{
+	"bool", "comparable", "complex128", "complex64", "float32", "float64", "int", "int16", "int32", "int64", "int8",
+	"nil", "panic", "string", "uint", "uint16", "uint32", "uint64", "uint8", "uintptr",
+}
+
 // A helper's id is 0 when that mutant is absent. Mutant IDs start at 1 and
 // Active is never 0, so one comparison tells. The compiler must be able to
 // inline them (but for op= on a map, where the map costs more than the call),
@@ -135,7 +143,7 @@ func {{.}}Xor[B ~bool](id int, b B) B {
 `),
 	def("Const", true, nil, nil, `
 // {{.}}Const is a constant expression's value, c, or m with its mutant active.
-func {{.}}Const[T any](id int, c, m T) T {
+func {{.}}Const[T interface{}](id int, c, m T) T {
 	if {{.}}Active == id {
 		{{.}}Reached()
 		return m

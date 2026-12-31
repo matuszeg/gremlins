@@ -19,6 +19,7 @@ package schemata
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/scanner"
 	"go/token"
 	"go/types"
@@ -243,9 +244,9 @@ func (r *rewriter) constantType(c ast.Expr) (string, error) {
 		}
 	}
 	t := r.info.Types[c].Type
-	b, ok := t.Underlying().(*types.Basic)
 	inferred := !r.untypedInSource(c)
-	if ok && b.Info()&types.IsBoolean != 0 {
+	// Not asked of t, which may be a type parameter.
+	if r.info.Types[c].Value.Kind() == constant.Bool {
 		// A comparison of typed operands is an untyped bool too.
 		inferred = types.Identical(t, types.Typ[types.Bool]) || untyped(t)
 	}

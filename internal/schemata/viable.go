@@ -38,9 +38,10 @@ var errNotViable = errors.New("schemata: the mutant does not compile")
 // the schema would not: Go computes and checks a constant, as in x / (4&1),
 // a[len(a)+1] or two equal cases, but not the result of a helper call. And Go
 // refuses an unused variable, as n = 1 can leave n, but the schema keeps the
-// n += 1 that uses it. The engine does not ask about every one. The per-mutant
-// runner finds such a mutant NOT VIABLE. A mutant is checked by type-checking
-// pkg with its operator changed, until ctx ends.
+// n += 1 that uses it. A break can leave a function without its last return, an
+// error that lies in no site. The engine does not ask about every one. The
+// per-mutant runner finds such a mutant NOT VIABLE. A mutant is checked by
+// type-checking pkg with its operator changed, until ctx ends.
 func dropNotViable(ctx context.Context, pkg *packages.Package, sites []Site) ([]Site, []SiteError) {
 	imports := importMap{}
 	for _, p := range pkg.Types.Imports() {
@@ -78,6 +79,9 @@ func dropFailing(info *types.Info, files []*ast.File, sites []Site, check func()
 			to, ok := constMutation(m.Type, s.Tok)
 			if !ok {
 				to, ok = assignMutation(m.Type, s.Tok)
+			}
+			if !ok {
+				to, ok = branchMutations[s.Tok]
 			}
 			if ok {
 				*op = to
@@ -120,9 +124,52 @@ func (r *rewriter) checkedOperator(n ast.Node) *token.Token {
 		if r.constantAssign(n) || r.onlyUse(n) {
 			return &n.Tok
 		}
+	case *ast.BranchStmt:
+		if r.endsFunction(n) {
+			return &n.Tok
+		}
 	}
 
 	return nil
+}
+
+// endsFunction reports whether a break in place of the continue n may leave a
+// function without the return it needs: Go wants none after a for without a
+// condition, unless a break leaves it.
+func (r *rewriter) endsFunction(n *ast.BranchStmt) bool {
+	if n.Tok != token.CONTINUE {
+		return false
+	}
+	inLoop := false
+	for c, ok := r.parent(n); ok; c, ok = r.parent(c) {
+		switch c := c.(type) {
+		case *ast.ForStmt:
+			if !inLoop && (n.Label == nil || r.labels(n.Label, c)) {
+				if c.Cond != nil {
+					return false
+				}
+				inLoop = true
+			}
+		case *ast.RangeStmt:
+			if !inLoop && (n.Label == nil || r.labels(n.Label, c)) {
+				return false
+			}
+		case *ast.FuncDecl:
+			return c.Type.Results != nil
+		case *ast.FuncLit:
+			return c.Type.Results != nil
+		}
+	}
+
+	return false
+}
+
+// labels reports whether label is the label of the statement st.
+func (r *rewriter) labels(label *ast.Ident, st ast.Stmt) bool {
+	p, _ := r.parent(st)
+	l, ok := p.(*ast.LabeledStmt)
+
+	return ok && l.Label.Name == label.Name
 }
 
 // constantAssign reports whether a mutant of the op= statement n can fail for the

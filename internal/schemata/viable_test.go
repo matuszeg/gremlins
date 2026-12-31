@@ -108,6 +108,23 @@ func TestRewritePackageDropsWhatDoesNotCompile(t *testing.T) {
 			dropped: []string{"REMOVE_SELF_ASSIGNMENTS: declared and not used"},
 			placed:  []string{"INVERT_ASSIGNMENTS"},
 		},
+		"missing_return": {
+			body:    "for {\n\tif x > 0 {\n\t\treturn 1\n\t}\n\tcontinue\n}",
+			dropped: []string{"INVERT_LOOP_CONTROL: missing return"},
+			placed:  []string{"CONDITIONALS_BOUNDARY", "CONDITIONALS_NEGATION"},
+		},
+		"missing_return_of_an_outer_loop": {
+			body:    "a:\nfor {\n\tfor range x {\n\t\tcontinue a\n\t}\n}",
+			dropped: []string{"INVERT_LOOP_CONTROL: missing return"},
+		},
+		"missing_return_in_a_function_literal": {
+			body:    "return func() int {\n\tfor {\n\t\tcontinue\n\t}\n}()",
+			dropped: []string{"INVERT_LOOP_CONTROL: missing return"},
+		},
+		"return_after_the_loop": {
+			body:   "for {\n\tcontinue\n}\nreturn 0",
+			placed: []string{"INVERT_LOOP_CONTROL"},
+		},
 		"variable_used_elsewhere": {
 			body:   "n, m, s := 0, 0, 0\nn += 1\nm += 1\nm += 1\ns += s\nreturn n",
 			placed: []string{"INVERT_ASSIGNMENTS", "REMOVE_SELF_ASSIGNMENTS", "INVERT_ASSIGNMENTS", "REMOVE_SELF_ASSIGNMENTS", "INVERT_ASSIGNMENTS", "REMOVE_SELF_ASSIGNMENTS", "INVERT_ASSIGNMENTS", "REMOVE_SELF_ASSIGNMENTS"},
@@ -149,10 +166,13 @@ func TestRewritePackageDropsWhatDoesNotCompile(t *testing.T) {
 }
 
 // TestDropFailingChecksFew wants no check of an op= on a variable that Go lets go
-// unused, or that has another use: each check covers the whole package.
+// unused, or that has another use, nor of a break or continue that no function's
+// last return hangs on: each check covers the whole package.
 func TestDropFailingChecksFew(t *testing.T) {
 	t.Parallel()
-	src := "package p\n\nvar g int\n\nfunc F(x int) (r int) {\n\tn := 0\n\tn += 1\n\tn += 1\n\tg += 1\n\tx += 1\n\tr += 1\n\n\treturn\n}\n"
+	src := "package p\n\nvar g int\n\nfunc F(x int) (r int) {\n\tn := 0\n\tn += 1\n\tn += 1\n\tg += 1\n\tx += 1\n\tr += 1\n\n\treturn\n}\n" +
+		"\nfunc G(s []int) {\n\tfor {\n\t\tcontinue\n\t}\n}\n" +
+		"\nfunc H(s []int) int {\na:\n\tfor range s {\n\t\tfor {\n\t\t\tcontinue a\n\t\t}\n\t}\n\tfor g < 1 {\n\t\tcontinue\n\t}\n\tfor {\n\t\tif g > 1 {\n\t\t\tbreak\n\t\t}\n\t\t_ = func() {\n\t\t\tfor {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t}\n\t}\n\n\treturn 0\n}\n"
 	files, info, err := checkPackage(token.NewFileSet(), map[string][]byte{"p.go": []byte(src)})
 	if err != nil {
 		t.Fatal(err)

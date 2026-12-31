@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("package A\nfunc A[P bool]()P{return 0!=0}")

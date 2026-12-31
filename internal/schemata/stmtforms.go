@@ -19,8 +19,10 @@ package schemata
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"strings"
 
 	"github.com/go-gremlins/gremlins/internal/mutator"
@@ -143,7 +145,7 @@ func (r *rewriter) assign(s Site, n *ast.AssignStmt, inner func(ast.Node) string
 		name, c, id = "ADDAssignStr", "", id[1:]
 	case shift && id[0] == 0:
 		name, id = f.name+"AssignX", id[1:]
-		if err := r.shiftCount(rt); err != nil {
+		if err := shiftCount(r.info.Types[rhs]); err != nil {
 			return "", err
 		}
 	}
@@ -162,6 +164,9 @@ func (r *rewriter) assign(s Site, n *ast.AssignStmt, inner func(ast.Node) string
 		return "", fmt.Errorf("%w: op-assign in %s, neither addressable nor a map entry", ErrUnsupported, where)
 	}
 	if onMap {
+		if err := r.mapKey(lhs); err != nil {
+			return "", err
+		}
 		name += "Map"
 	}
 
@@ -185,6 +190,9 @@ func (r *rewriter) assignSwitch(tok token.Token, mts []mutator.Type, id []int, l
 	return b.String()
 }
 
+// branchMutations is what INVERT_LOOP_CONTROL makes of each branch statement.
+var branchMutations = map[token.Token]token.Token{token.BREAK: token.CONTINUE, token.CONTINUE: token.BREAK}
+
 // branch rewrites a break or continue as a one-line if on the active mutant. An if
 // is not breakable, so an unlabelled break still leaves what it did.
 func (r *rewriter) branch(s Site, n *ast.BranchStmt) (string, error) {
@@ -192,7 +200,7 @@ func (r *rewriter) branch(s Site, n *ast.BranchStmt) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	other, ok := map[token.Token]token.Token{token.BREAK: token.CONTINUE, token.CONTINUE: token.BREAK}[n.Tok]
+	other, ok := branchMutations[n.Tok]
 	if !ok {
 		return "", fmt.Errorf("%w: branch statement %s", ErrUnsupported, n.Tok)
 	}
@@ -200,6 +208,9 @@ func (r *rewriter) branch(s Site, n *ast.BranchStmt) (string, error) {
 	// a break need not be, so refuse a continue that would not.
 	if n.Tok == token.BREAK && !r.continuable(n) {
 		return "", fmt.Errorf("%w: %s where no loop continues", ErrUnsupported, mutator.InvertLoopControl)
+	}
+	if err := r.predeclared("false", n.Pos()); err != nil {
+		return "", err
 	}
 	label := ""
 	if n.Label != nil {
@@ -238,12 +249,18 @@ func (r *rewriter) continuable(n *ast.BranchStmt) bool {
 
 // shiftCount refuses a count the helper's U cannot be inferred as an integer
 // type from: an untyped constant is inferred as its default type, int or rune
-// for an integer constant, but float64 for 2.0, legal Go as a count.
-func (r *rewriter) shiftCount(t types.Type) error {
-	if k := basicKind(t); untyped(t) && k != types.UntypedInt && k != types.UntypedRune {
-		return fmt.Errorf("%w: shift count of type %v", ErrUnsupported, t)
-	} else if !untyped(t) {
-		return satisfies(t, integerConstraint)
+// for an integer constant, but float64 for 2.0, legal Go as a count. Nor may
+// it be too large for an int.
+func shiftCount(c types.TypeAndValue) error {
+	if !untyped(c.Type) {
+		return satisfies(c.Type, integerConstraint)
+	}
+	if k := basicKind(c.Type); k != types.UntypedInt && k != types.UntypedRune {
+		return fmt.Errorf("%w: shift count of type %v", ErrUnsupported, c.Type)
+	}
+	// An int may have 32 bits.
+	if c.Value != nil && constant.Compare(c.Value, token.GTR, constant.MakeInt64(math.MaxInt32)) {
+		return fmt.Errorf("%w: shift count %v overflows an int", ErrUnsupported, c.Value)
 	}
 
 	return nil

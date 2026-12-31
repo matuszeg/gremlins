@@ -24,6 +24,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -191,7 +192,7 @@ func TestEscapeSetsCoverEveryHelper(t *testing.T) {
 }
 
 // TestHelperFileWithEveryHelperTypeChecks type-checks, without building, the
-// helper file with every helper in it.
+// helper file with every helper in it, and holds predeclaredInHelpers to it.
 func TestHelperFileWithEveryHelperTypeChecks(t *testing.T) {
 	t.Parallel()
 	h := &schemata.HelperSet{}
@@ -204,9 +205,19 @@ func TestHelperFileWithEveryHelperTypeChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, src)
 	}
+	info := newInfo()
 	conf := types.Config{Importer: importer.Default()}
-	if _, err := conf.Check("p", fset, []*ast.File{f}, nil); err != nil {
+	if _, err := conf.Check("p", fset, []*ast.File{f}, info); err != nil {
 		t.Errorf("%v\n%s", err, src)
+	}
+	used := map[string]bool{}
+	for id, obj := range info.Uses {
+		if obj.Parent() == types.Universe {
+			used[id.Name] = true
+		}
+	}
+	if got := slices.Sorted(maps.Keys(used)); !slices.Equal(got, schemata.PredeclaredInHelpers) {
+		t.Errorf("the helpers use %q of Go's own names, predeclaredInHelpers lists %q", got, schemata.PredeclaredInHelpers)
 	}
 }
 

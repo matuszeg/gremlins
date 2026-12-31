@@ -66,6 +66,7 @@ var fixtures = []fixture{
 		// recover still catching, and the side-effecting key evaluated once.
 		prints: []string{
 			"Recovered: bool(true)", `IncMap: [map[string]int(map[string]int{"k":1}) int(1)]`,
+			`IncAnyMap: [map[interface {}]int(map[interface {}]int{"k":1}) int(1)]`,
 			"Closures: []int([]int{0, 1, 2})", "Order: [bool(false) int(6)]",
 		},
 		silent: map[string]int{
